@@ -62,6 +62,7 @@ test("share a view: read-only, live, row details, revoke → 410", async ({ brow
   const url = await createLink(owner, "Cues · All cues");
   await expect(owner.getByTestId("share-links").locator("li")).toHaveCount(1);
   await expect(owner.getByTestId("share-links")).toContainText("For the SM");
+  await expect(owner.getByTestId("share-links")).toContainText("Made by you");
 
   // A browser with no account.
   const viewer = await newPage(browser);

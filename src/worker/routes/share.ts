@@ -45,7 +45,7 @@ import { isHttps, readJsonObject, str } from "./util";
 
 const SHARE_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
-function toDTO(l: LinkRow): ShareLinkDTO {
+function toDTO(l: LinkRow, createdByName: string): ShareLinkDTO {
   return {
     id: l.id,
     kind: l.kind,
@@ -55,6 +55,7 @@ function toDTO(l: LinkRow): ShareLinkDTO {
     options: parseShareOptions(l.options),
     label: l.label,
     createdBy: l.createdBy,
+    createdByName,
     createdAt: l.createdAt,
     expiresAt: l.expiresAt,
     revokedAt: l.revokedAt,
@@ -118,7 +119,7 @@ export const shareRoutes = new Hono<ShowEnv>()
       .where(eq(schema.shareLinks.id, link.id));
     const lifetime = Math.min(SHARE_COOKIE_MAX_AGE_MS, (link.expiresAt ?? Infinity) - now);
     c.header("Set-Cookie", shareCookie(c, show.id, c.req.param("token"), lifetime));
-    const dto = toDTO(link);
+    const dto = toDTO(link, "");
     return c.json({
       link: {
         id: dto.id,
@@ -136,11 +137,12 @@ export const shareRoutes = new Hono<ShowEnv>()
   // ---- editors' and the owner's links (Show settings → Sharing) ----
   .get("/shows/:id/share-links", requireMembership, requireEditor, async (c) => {
     const rows = await c.var.db
-      .select()
+      .select({ link: schema.shareLinks, madeBy: schema.users.name })
       .from(schema.shareLinks)
+      .innerJoin(schema.users, eq(schema.users.id, schema.shareLinks.createdBy))
       .where(eq(schema.shareLinks.showId, c.var.show.id))
       .orderBy(desc(schema.shareLinks.createdAt));
-    return c.json({ links: rows.map(toDTO) } satisfies ShareLinksResponse);
+    return c.json({ links: rows.map((r) => toDTO(r.link, r.madeBy)) } satisfies ShareLinksResponse);
   })
   .post("/shows/:id/share-links", requireMembership, requireEditor, async (c) => {
     const body = await readJsonObject(c);
@@ -202,7 +204,10 @@ export const shareRoutes = new Hono<ShowEnv>()
     } satisfies LinkRow;
     await c.var.db.insert(schema.shareLinks).values(row);
     return c.json(
-      { link: toDTO(row), path: sharePath(token) } satisfies CreateShareLinkResponse,
+      {
+        link: toDTO(row, c.var.user.name),
+        path: sharePath(token),
+      } satisfies CreateShareLinkResponse,
       201,
     );
   })
@@ -258,7 +263,10 @@ export const shareRoutes = new Hono<ShowEnv>()
       ]);
       await showStub(c.env, c.var.show.id).disconnectShare(old.id);
       return c.json(
-        { link: toDTO(row), path: sharePath(token) } satisfies CreateShareLinkResponse,
+        {
+          link: toDTO(row, c.var.user.name),
+          path: sharePath(token),
+        } satisfies CreateShareLinkResponse,
         201,
       );
     },
