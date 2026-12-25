@@ -1804,7 +1804,7 @@ position is kept outside React.
   too). A value written while the field was sensitive **stays hidden** after the flag is
   removed: the engine checks the record/field's last logged write (`wasHidden`) and logs
   the next old value as `(hidden)`. Formulas never read them: a masked column resolves
-  to a `#HIDDEN` error value, and links expose only names (never a sensitive primary).
+  to a `#HIDDEN` error value, also through a link (a sensitive primary never names a row).
   Left out of ⌘K, view exports and "Export all" unless an owner ticks **Include
   sensitive fields**. The value itself is stored and synced (members can reveal it).
 - **Views** (`VIEW_FIELDS` is per table **plus** `custom.<key>` columns:
@@ -1824,7 +1824,8 @@ position is kept outside React.
   link/multilink columns searching the target; attachments reuse `attachmentColumn`;
   `customEditOps` turns a grid value into `{custom: {key: stored}}`), `useCustomColumns`
   (the tab's columns + custom ones; they rebuild when definitions change, and on any data
-  change when a field shows links or a formula). Tabs opt in with `TableGrid`'s `custom:
+  change when a field shows links or a formula; on a change of links (`joins`) when a
+  field is a lookup or a formula reading a link's field). Tabs opt in with `TableGrid`'s `custom:
   {fieldTable, rowOf, fallbackRecord?, editable?}` (Scenes, Content, Notes, People,
   Surfaces, Shots, custom tables); `CueGrid` calls the hook itself. The row panel shows
   them (attachment fields full width), ⌘K matches text custom fields (`searchShow`),
@@ -1832,9 +1833,13 @@ position is kept outside React.
 - **Formula fields** (`formula.ts`): evaluated per row with the shared engine over a
   record whose names are the table's columns (title or key, case-insensitive, `{PPI}`,
   `ppi`), custom fields (label or key) and a tab's `fallbackRecord` (Surfaces: the
-  storage fields `pixel_width`, `parent`…); links are record sets of names
-  (`{Venue}.Name`). Formulas may use other formulas; a cycle is an `#ERROR` value
-  ("Circular reference"); a sensitive field is `#HIDDEN`. Results are cached per row
+  storage fields `pixel_width`, `parent`…); links are record sets
+  whose fields are the linked table's record columns (`linkedRecord` in `lookup.ts`:
+  `parent.width`, `{Venue}.Address`, on through links `{Cue}.Scene.Song`; `.Name` is the
+  name the link shows). A single link's field is a value, a many-link's a list. Formulas
+  may use other formulas, a linked record's too; a cycle (same field, same row) is an
+  `#ERROR` value ("Circular reference"), over 100 formulas deep `#DEPTH`; a sensitive
+  field is `#HIDDEN`. Results are cached per row
   object; `resultType` (number / measurement / text) is inferred from the first rows.
   Errors show as values (red `#CODE`).
 - **Lookup fields** (decision 0009; data-model.md §Lookups). Options `{link, field}`:

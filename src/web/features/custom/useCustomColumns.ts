@@ -11,6 +11,7 @@ import type { Column } from "../../components/grid/types";
 import { useShowStore, useShowStoreInstance } from "../../lib/show-store";
 import { useWorkspace } from "../show/workspace";
 import { customColumns, customEditOps } from "./columns";
+import { readsLinks } from "./formula";
 import { fieldsFor } from "./model";
 
 export interface CustomColumnsSetup<V> {
@@ -43,9 +44,11 @@ export function useCustomColumns<V>(setup: CustomColumnsSetup<V>): CustomColumns
   const hasFormula = hasLookup || fields.some((f) => f.type === "formula");
   const hasFiles = fields.some((f) => f.type === "attachment");
   // Rebuild triggers (values unused: the columns read the store at call time). Lookups also
-  // read links (joins) and select colors of other tables.
+  // read links (joins) and select colors of other tables; formulas the links of linked records.
   const dataTick = useShowStore((s) => (needsData ? s.tables : null));
-  const joinsTick = useShowStore((s) => (hasLookup ? s.joins : null));
+  const needsJoins =
+    hasLookup || fields.some((f) => f.type === "formula" && readsLinks(f.options.formula ?? ""));
+  const joinsTick = useShowStore((s) => (needsJoins ? s.joins : null));
   const optionsTick = useShowStore((s) => (hasLookup ? s.fieldOptions : null));
   const filesTick = useShowStore((s) => (hasFiles ? s.tables.attachments : null));
   const rowOfRef = useRef(setup.rowOf);
