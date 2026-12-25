@@ -574,6 +574,20 @@
   box-shadow: var(--paper-shadow);
 }
 
+/* Cues whose line isn't on any PDF page: a last sheet, printed too. */
+.unlocated {
+  max-width: 900px;
+  margin: 0 auto var(--space-6);
+}
+
+.unlocated h2 {
+  font-size: 16px;
+}
+
+.unlocated li {
+  break-inside: avoid;
+}
+
 .pdfSvg {
   display: block;
   width: 100%;

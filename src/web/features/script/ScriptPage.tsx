@@ -12,7 +12,7 @@ import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } fr
 import { attachmentUrl } from "../../../shared/attachments";
 import { newId } from "../../../shared/ids";
 import type { Op } from "../../../shared/ops";
-import type { FieldOption } from "../../../shared/tables";
+import type { AttachmentRow, FieldOption } from "../../../shared/tables";
 import { api } from "../../lib/api";
 import { ViewCache } from "../../lib/show-selectors";
 import { type ShowState, useShowStore, useShowStoreInstance } from "../../lib/show-store";
@@ -26,7 +26,7 @@ import frameStyles from "../shared/TableFrame.module.css";
 import type { FocusState } from "../shared/useTableChrome";
 import { rowUrl } from "../show/tabs";
 import { useWorkspace } from "../show/workspace";
-import type { Anchor, ImportVersionResponse } from "./contract";
+import type { Anchor, ImportVersionResponse, ScriptVersionRow } from "./contract";
 import {
   loadResults,
   saveResults,
@@ -43,7 +43,13 @@ import {
   isFiltered,
   type MarkerFilter,
 } from "./filters";
-import { ImportPanel, isLowConfidence, LowConfidenceBanner, uploadOriginal } from "./ImportPanel";
+import {
+  ImportPanel,
+  isLowConfidence,
+  LowConfidenceBanner,
+  originalTooBig,
+  uploadOriginal,
+} from "./ImportPanel";
 import { scriptPrintUrl } from "./links";
 import type { MarkerActions } from "./Marker";
 import { MoveDialog } from "./MoveDialog";
@@ -165,12 +171,20 @@ export function ScriptPage() {
     counts: ReportCounts | null;
     flagged: number;
   } | null>(null);
-  const [originalError, setOriginalError] = useState<{ versionId: string; message: string } | null>(
-    null,
-  );
+  /** A version whose original didn't upload, with the file, to try again. */
+  const [originalError, setOriginalError] = useState<{
+    versionId: string;
+    message: string;
+    file: File;
+  } | null>(null);
+  /** The version "Add pages" is importing from (the new one is already current by then). */
+  const [addingTo, setAddingTo] = useState<{
+    version: ScriptVersionRow;
+    original: AttachmentRow | null;
+  } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-read after an import (report)
   const results = useMemo(() => loadResults(ws.showId, viewId), [ws.showId, viewId, report]);
-  const onImported = (res: ImportVersionResponse, origError: string | null, _file: File) => {
+  const onImported = (res: ImportVersionResponse, origError: string | null, file: File) => {
     saveResults(ws.showId, res.versionId, res.results);
     const counts = res.results.length ? reportCounts(res.results.map((r) => r.state)) : null;
     setReport({
@@ -180,8 +194,9 @@ export function ScriptPage() {
     });
     setImportOpen(false);
     setAddOpen(false);
+    setAddingTo(null);
     setParam("version", null);
-    setOriginalError(origError ? { versionId: res.versionId, message: origError } : null);
+    setOriginalError(origError ? { versionId: res.versionId, message: origError, file } : null);
   };
 
   // --- flagged cues (Resolve count, Unplaced tray) ---
@@ -445,10 +460,13 @@ export function ScriptPage() {
 
   // --- original file ---
   const attachInput = useRef<HTMLInputElement>(null);
+  const [attaching, setAttaching] = useState(false);
   const attachOriginal = async (file: File | undefined) => {
     if (!file || !version) return;
+    setAttaching(true);
     const err = await uploadOriginal(source, ws.showId, version.id, file);
-    setOriginalError(err ? { versionId: version.id, message: err } : null);
+    setAttaching(false);
+    setOriginalError(err ? { versionId: version.id, message: err, file } : null);
     if (!err) ws.toast("Original file attached.");
   };
 
@@ -665,12 +683,16 @@ export function ScriptPage() {
       {addOpen && currentVersion && (
         <Suspense fallback={<p className="muted">Loading…</p>}>
           <AddPagesPanel
-            // A newer version imported meanwhile: start over on it (the plan's pages are its).
-            key={currentVersion.id}
+            // A newer version imported meanwhile by someone else: start over on it (the plan's
+            // pages are its).
+            key={(addingTo?.version ?? currentVersion).id}
             source={source}
             showId={ws.showId}
-            version={currentVersion}
-            original={currentOriginal}
+            version={addingTo?.version ?? currentVersion}
+            original={addingTo ? addingTo.original : currentOriginal}
+            onImporting={(on) =>
+              setAddingTo(on ? { version: currentVersion, original: currentOriginal } : null)
+            }
             onDone={onImported}
             onCancel={() => setAddOpen(false)}
             onImportFull={() => {
@@ -710,7 +732,7 @@ export function ScriptPage() {
           </button>
         </div>
       )}
-      {originalError && originalError.versionId === viewId && (
+      {originalError && originalError.versionId === viewId && !version?.attachment_id && (
         <div
           className={styles.banner}
           data-kind="warning"
@@ -718,10 +740,21 @@ export function ScriptPage() {
           data-testid="original-missing"
         >
           No original file for this version: {originalError.message}.
+          {ws.canEdit && !originalTooBig(originalError.file) && (
+            <button
+              type="button"
+              className={styles.primary}
+              disabled={attaching}
+              onClick={() => void attachOriginal(originalError.file)}
+            >
+              {attaching ? "Uploading…" : "Retry"}
+            </button>
+          )}
           {ws.canEdit && (
             <button
               type="button"
               className={styles.linkButton}
+              disabled={attaching}
               onClick={() => attachInput.current?.click()}
             >
               Retry with a file…

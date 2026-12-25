@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Anchor, ScriptText } from "../script";
 import { makeAnchor, makePositionAnchor, reanchor } from ".";
 import { build, type Line, P1, P2, P3 } from "./scene.fixture";
+import { lines, script } from "./testing";
 
 const v1 = build([P1, P2, P3]);
 const find = (t: ScriptText, s: string, nth = 0) => {
@@ -241,5 +242,39 @@ describe("similar scenes (probe q1/q6/q7)", () => {
   it("q6/q7: deleted lines don't jump to another scene's copy", () => {
     expect(r6?.state).toBe("missing");
     expect(r7?.state).toBe("missing");
+  });
+});
+
+describe("a repeated passage (a chorus and its reprise)", () => {
+  const L = lines(120, 3);
+  const chorus = [
+    "Runnin' wild, lost control tonight.",
+    "Runnin' wild, mighty bold and bright.",
+    "Feelin' gay, reckless too, all day.",
+  ];
+  const song = (first: string[], second: string[], filler = L) =>
+    script([...filler.slice(0, 30), ...first, ...filler.slice(30, 90), ...second, ...L.slice(90)]);
+  const old = song(chorus, chorus);
+  const anchor = makeAnchor(old, 31, 0, (chorus[1] as string).length);
+  const run = (next: ScriptText) => reanchor(old, next, [{ cueId: "q", anchor }])[0];
+
+  it("the first chorus cut → missing, not the reprise's line", () => {
+    expect(run(song([], chorus))?.state).toBe("missing");
+  });
+
+  it("the line before it edited → still its own line, not the reprise's", () => {
+    const edited = ["Runnin' wild, lost my mind tonight.", ...chorus.slice(1)];
+    expect(run(song(edited, chorus))).toMatchObject({ state: "matched", to: { block: 31 } });
+    // Nor a copy added since with the old context.
+    expect(run(song(edited, [...chorus, ...chorus]))).toMatchObject({
+      state: "matched",
+      to: { block: 31 },
+    });
+  });
+
+  it("a chorus really moved → moved to its new place", () => {
+    const once = song(chorus, []);
+    const r = reanchor(once, song([], chorus), [{ cueId: "q", anchor }])[0];
+    expect(r).toMatchObject({ state: "moved", confidence: 1, to: { block: 91 } });
   });
 });

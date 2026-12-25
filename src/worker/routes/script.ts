@@ -17,6 +17,7 @@ import {
   type AnchorStats,
   buildPageMap,
   type CreateScriptVersionResponse,
+  MAX_LABEL_LENGTH,
   MAX_SCRIPT_BODY_BYTES,
   type ReanchorResponse,
   type ReanchorResult,
@@ -24,16 +25,19 @@ import {
   sanitizeScriptText,
   scriptTextKey,
 } from "../../shared/script";
-import { type AnchorInput, anchorStats, reanchor } from "../../shared/script-anchor";
+import {
+  type AnchorInput,
+  anchorStats,
+  CONFIDENCE_AMBIGUOUS,
+  CONFIDENCE_CONTEXT,
+  reanchor,
+} from "../../shared/script-anchor";
 import type { CueAnchorRow, ScriptVersionRow } from "../../shared/tables";
 import { releaseStorage, reserveStorage } from "./files";
 import type { ShowEnv } from "./shows";
 import { jsonBody, readJsonObjectLimited } from "./util";
 
 type C = Context<ShowEnv>;
-
-/** Largest import body (the extracted text as JSON). */
-export const MAX_LABEL_LENGTH = 100;
 
 const stub = (c: C) => c.env.SHOW.get(c.env.SHOW.idFromName(c.var.show.id));
 const canEdit = (c: C) => c.var.role === "owner" || c.var.role === "editor";
@@ -51,7 +55,11 @@ export async function loadScriptText(env: Env, key: string): Promise<ScriptText 
   return (await new Response(stream).json()) as ScriptText;
 }
 
-/** An anchor row as engine input (a missing anchor has no position: block -1). */
+/**
+ * An anchor row as engine input (a missing anchor has no position: block -1). A `changed`
+ * guess nobody confirmed, or a missing anchor (skipped on the Resolve screen, say), stays
+ * flagged wherever its text is found.
+ */
 function anchorInput(a: Omit<CueAnchorRow, "custom">): AnchorInput {
   return {
     cueId: a.cue_id,
@@ -63,6 +71,8 @@ function anchorInput(a: Omit<CueAnchorRow, "custom">): AnchorInput {
       prefix: a.prefix ?? "",
       suffix: a.suffix ?? "",
     },
+    ...(a.state === "changed" && { unresolved: a.confidence ?? CONFIDENCE_CONTEXT }),
+    ...(a.state === "missing" && { unresolved: CONFIDENCE_AMBIGUOUS }),
   };
 }
 
@@ -144,9 +154,18 @@ export async function createVersion(c: C): Promise<Response> {
   if (!(await reserveStorage(c.env, showId, bytes.byteLength))) {
     return c.json({ error: "This show's storage is full" }, 413);
   }
-  await c.env.FILES.put(key, bytes, {
-    httpMetadata: { contentType: "application/gzip" },
-  });
+  const undoText = async () => {
+    await c.env.FILES.delete(key).catch(() => undefined);
+    await releaseStorage(c.env, showId, bytes.byteLength);
+  };
+  try {
+    await c.env.FILES.put(key, bytes, {
+      httpMetadata: { contentType: "application/gzip" },
+    });
+  } catch (e) {
+    await undoText();
+    throw e;
+  }
 
   const scriptId = info.script?.id ?? newId();
   const ops: AnyOp[] = [];
@@ -190,13 +209,16 @@ export async function createVersion(c: C): Promise<Response> {
     ),
   );
   const clientId = typeof body.clientId === "string" ? body.clientId.slice(0, 64) : null;
-  const res = await stub(c).mutateScript(
-    { userId: c.var.user.id, role: c.var.role, clientId: clientId || null },
-    ops,
-  );
+  const res = await stub(c)
+    .mutateScript({ userId: c.var.user.id, role: c.var.role, clientId: clientId || null }, ops)
+    .catch(async (e: unknown) => {
+      // The call failed, but the batch may have gone through: only a version that isn't
+      // there gives its text back.
+      if (!(await stub(c).scriptVersionIdUsed(versionId))) await undoText();
+      throw e;
+    });
   if (!res.ok) {
-    await c.env.FILES.delete(key).catch(() => undefined);
-    await releaseStorage(c.env, showId, bytes.byteLength);
+    await undoText();
     return c.json({ error: res.error }, res.status);
   }
   // Anchors of cues deleted meanwhile were dropped by the DO: report what was applied.

@@ -34,7 +34,15 @@ export interface ScriptBlock {
 export interface ScriptPageInfo {
   page: number;
   label: string;
+  /**
+   * false: no label was found on the page, `label` is just its physical number. Absent when
+   * it was printed, and on texts stored before this was recorded.
+   */
+  printed?: false;
 }
+
+/** A version label ("Rehearsal draft 9/12") is at most this long. */
+export const MAX_LABEL_LENGTH = 100;
 
 export type ScriptSource = "pdf" | "docx" | "txt" | "ocr";
 
@@ -278,17 +286,22 @@ export function sanitizeScriptText(v: unknown): { text: ScriptText } | { error: 
   }
   if (blocks.length === 0) return { error: "The script has no text" };
   const labels = new Map<number, string>();
+  const unprinted = new Set<number>();
   if (Array.isArray(raw.pages)) {
     for (const p of raw.pages) {
       if (!p || typeof p !== "object") continue;
-      const { page, label } = p as Record<string, unknown>;
+      const { page, label, printed } = p as Record<string, unknown>;
       if (!Number.isInteger(page) || typeof label !== "string") continue;
       const l = normalizeText(label).slice(0, 20);
       if (l) labels.set(page as number, l);
+      if (printed === false) unprinted.add(page as number);
     }
   }
   const pageNumbers = [...new Set(blocks.map((b) => b.page))];
-  const pages = pageNumbers.map((page) => ({ page, label: labels.get(page) ?? String(page) }));
+  const pages = pageNumbers.map((page): ScriptPageInfo => {
+    const label = labels.get(page) ?? String(page);
+    return unprinted.has(page) ? { page, label, printed: false } : { page, label };
+  });
   const c =
     typeof raw.confidence === "number" && Number.isFinite(raw.confidence) ? raw.confidence : 1;
   const warnings = Array.isArray(raw.warnings)

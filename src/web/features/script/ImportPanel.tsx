@@ -106,13 +106,17 @@ export function ImportPanel({
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  /** The latest file taken: an earlier one still being read is dropped when it finishes. */
+  const taken = useRef(0);
 
   const take = async (file: File | undefined) => {
     if (!file) return;
+    const nth = ++taken.current;
     setError(null);
     setPhase({ kind: "extracting", file });
     try {
       const text = await extractScript(file);
+      if (nth !== taken.current) return;
       const tooBig = textTooBig(text);
       if (tooBig) {
         setError(tooBig);
@@ -121,6 +125,7 @@ export function ImportPanel({
       }
       setPhase({ kind: "preview", file, text });
     } catch (e) {
+      if (nth !== taken.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setPhase({ kind: "pick" });
     }

@@ -65,7 +65,8 @@ export function placeOp(item: ResolveItem, versionId: string, a: Anchor): Anchor
 /**
  * Skip (ux.md): leave the cue unanchored on this version. Its guessed anchor, if any,
  * becomes `missing` (no position), so the cue shows in the Unplaced tray and keeps its
- * warning until someone places it. Accept is the way to keep a guess.
+ * warning until someone places it. Accept is the way to keep a guess. The anchor gets the
+ * text it had before the guess back, so the next version looks for that, not the guess.
  */
 export function skipBatch(item: ResolveItem): { cueOps: Op[]; anchorOps: AnchorOp[] } {
   return {
@@ -76,7 +77,16 @@ export function skipBatch(item: ResolveItem): { cueOps: Op[]; anchorOps: AnchorO
             {
               op: "update",
               id: item.anchorId,
-              fields: { state: "missing", block: null, confidence: 0 },
+              fields: {
+                state: "missing",
+                block: null,
+                confidence: 0,
+                ...(item.from && {
+                  quote: item.from.quote,
+                  prefix: item.from.prefix,
+                  suffix: item.from.suffix,
+                }),
+              },
             },
           ]
         : [],
@@ -276,7 +286,7 @@ export function ResolveScreen({
     acting.current.add(it.cueId);
     try {
       await fn(withLive(it));
-      dispatch({ type: "done", status });
+      dispatch({ type: "done", cueId: it.cueId, status });
     } catch (e) {
       onError(e, what);
     } finally {
