@@ -8,6 +8,7 @@ import type { CueRow, FieldOptions } from "../../../shared/tables";
 import type { CueAnchorRow, ScriptText } from "../script/contract";
 import { markerColor } from "../script/filters";
 import { otherDeptLabels } from "../script/Marker";
+import { cueLabel, markerBadge, markerText } from "../script/markers";
 import { ELBOW, inkStyle, MarkShapes, NUMBER_W } from "../script/pdf/PdfPage";
 import { canvasMeasure, glyphMapOf, labelMeasure, usePdf } from "../script/pdf/pdfDocument";
 import { wrapLines } from "../script/pdf/pdfMargin";
@@ -52,8 +53,8 @@ export default function PdfCallingScript({
   const { pdf, error } = usePdf(pdfUrl);
   const [images, setImages] = useState<string[]>([]);
   const [renderError, setRenderError] = useState<string | null>(null);
-  const marks = useMemo(() => {
-    if (!pdf) return new Map<number, PageMark[]>();
+  const { byPage: marks, unlocated } = useMemo(() => {
+    if (!pdf) return { byPage: new Map<number, PageMark[]>(), unlocated: [] };
     return buildMarks({
       anchors,
       cues,
@@ -62,7 +63,7 @@ export default function PdfCallingScript({
       geomOf: (p) => pdf.pages[p - 1]?.geom,
       measure: canvasMeasure,
       showOthers: false,
-    }).byPage;
+    });
   }, [pdf, anchors, cues, text]);
 
   useEffect(() => {
@@ -124,7 +125,7 @@ export default function PdfCallingScript({
             key={p.page}
             className={styles.pdfSheet}
             data-testid="print-pdf-page"
-            data-last={idx === pdf.pages.length - 1 || undefined}
+            data-last={(idx === pdf.pages.length - 1 && unlocated.length === 0) || undefined}
             aria-label={`Page ${labelOf(p.page)}`}
           >
             <svg viewBox={`0 0 ${W + MARGIN} ${H}`} className={styles.pdfSvg} role="img">
@@ -211,6 +212,30 @@ export default function PdfCallingScript({
           </section>
         );
       })}
+      {unlocated.length > 0 && (
+        <section className={styles.unlocated} data-testid="print-pdf-unlocated">
+          <h2>Not on a page</h2>
+          <p>
+            {unlocated.length === 1 ? "This cue's line wasn't" : "These cues' lines weren't"} found
+            in the PDF's pages, so {unlocated.length === 1 ? "it isn't" : "they aren't"} marked
+            above.
+          </p>
+          <ul>
+            {unlocated.map((a) => {
+              const cue = cues.get(a.cue_id);
+              const page = text.blocks[a.block]?.page;
+              const callout = cue ? [markerBadge(cue), markerText(cue)].filter(Boolean) : [];
+              return (
+                <li key={a.id}>
+                  <strong>{cueLabel(cue)}</strong>
+                  {page !== undefined && ` · page ${labelOf(page)}`}
+                  {callout.length > 0 && ` · ${callout.join(" ")}`}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
