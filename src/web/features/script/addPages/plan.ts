@@ -7,14 +7,18 @@
 // ("45-46") → replace 45 and 46 (or the base's own "45-46"); a page whose number a combined
 // base page covers ("68" vs "68-69") → replace that page; any other label → insert after
 // the base page with the greatest label below it (natural order: 139 < 139a < 139b < 140);
-// no label, or nothing below it → the user chooses. Base pages are physical PDF pages
-// (0-based `index`), so two pages with one label stay apart.
+// no label, nothing below it, or several base pages it could mean → the user chooses. Base
+// pages are physical PDF pages (0-based `index`), so two pages with one label stay apart; a
+// page with no printed label (its number is only its place in the PDF) is never a target.
+import { MAX_LABEL_LENGTH } from "../../../../shared/script";
 import { compareLabels, labelNumbers, labelRange, sameLabel } from "../extract/labels";
 
 /** A page of the current version's PDF. `label` null: no text on it (kept where it is). */
 export interface BasePage {
   index: number;
   label: string | null;
+  /** false: `label` isn't printed on the page (`ScriptPageInfo.printed`). */
+  printed?: false;
 }
 
 export interface IncomingPage {
@@ -57,7 +61,14 @@ export type PageRef = { src: "base"; index: number } | { src: "in"; file: number
 
 /** Base pages' labels, for display: "34", or "PDF page 7" for a page without one. */
 export function basePageName(p: BasePage): string {
-  return p.label ?? `PDF page ${p.index + 1}`;
+  return p.label !== null && p.printed !== false ? p.label : `PDF page ${p.index + 1}`;
+}
+
+/** A page's name in a list to pick from: two with one label say which PDF page they are. */
+export function basePageOption(base: readonly BasePage[], p: BasePage): string {
+  const name = basePageName(p);
+  const twin = base.some((o) => o !== p && basePageName(o) === name);
+  return twin ? `${name} (PDF page ${p.index + 1})` : name;
 }
 
 /** The base pages with these indexes, in order. */
@@ -91,32 +102,44 @@ export function proposeAction(
   label: string | null,
 ): { action: RowAction; why?: string } {
   if (label === null) return { action: { kind: "choose" }, why: "No page label found." };
-  const labelled = base.filter((p): p is BasePage & { label: string } => p.label !== null);
+  type Labelled = BasePage & { label: string };
+  const labelled = base.filter((p): p is Labelled => p.label !== null && p.printed !== false);
+  /** Can't tell which page is meant when others have the same label. */
+  const ambiguous = (pages: readonly Labelled[]) => {
+    for (const p of pages) {
+      const n = labelled.filter((o) => sameLabel(o.label, p.label)).length;
+      if (n > 1) {
+        const why = `${n} pages are labelled ${p.label}: choose where it goes.`;
+        return { action: { kind: "choose" as const }, why };
+      }
+    }
+    return null;
+  };
   const exact = labelled.filter((p) => sameLabel(p.label, label));
   if (exact.length > 0) {
-    return {
-      action: { kind: "replace", targets: [(exact[0] as BasePage).index] },
-      why:
-        exact.length > 1
-          ? `${exact.length} pages are labelled ${label}: replacing the first.`
-          : undefined,
-    };
+    return (
+      ambiguous(exact) ?? {
+        action: { kind: "replace", targets: [(exact[0] as Labelled).index] },
+      }
+    );
   }
   // Page numbers it covers vs the base's: "45-46" → 45 and 46; "68" → a base "68-69".
   const nums = labelNumbers(label);
   if (nums.length > 0) {
     const overlap = labelled.filter((p) => labelNumbers(p.label).some((n) => nums.includes(n)));
     if (overlap.length > 0) {
-      return {
-        action: { kind: "replace", targets: overlap.map((p) => p.index) },
-        why: labelRange(label)
-          ? undefined
-          : `${label} is part of ${overlap.map((p) => p.label).join(", ")}.`,
-      };
+      return (
+        ambiguous(overlap) ?? {
+          action: { kind: "replace", targets: overlap.map((p) => p.index) },
+          why: labelRange(label)
+            ? undefined
+            : `${label} is part of ${overlap.map((p) => p.label).join(", ")}.`,
+        }
+      );
     }
   }
-  // Insert after the greatest label below it (the later page on a tie).
-  let after: (typeof labelled)[number] | null = null;
+  // Insert after the greatest label below it.
+  let after: Labelled | null = null;
   for (const p of labelled) {
     if (compareLabels(p.label, label) < 0 && (!after || compareLabels(p.label, after.label) >= 0))
       after = p;
@@ -127,7 +150,7 @@ export function proposeAction(
       why: `No page comes before ${label}: choose where it goes.`,
     };
   }
-  return { action: { kind: "insert", after: after.index } };
+  return ambiguous([after]) ?? { action: { kind: "insert", after: after.index } };
 }
 
 /** The proposed plan for these incoming pages (nothing removed). */
@@ -253,20 +276,33 @@ export function mergeOrder(baseCount: number, plan: Plan): PageRef[] {
   return out;
 }
 
-/** The version label to suggest: "Pages 138, 139a, 140", "… (removed 45)". */
+/** "138, 139, 140 +2 more": at most `max` names. */
+function listed(names: readonly string[], max: number): string {
+  return names.length > max
+    ? `${names.slice(0, max - 1).join(", ")} +${names.length - max + 1} more`
+    : names.join(", ");
+}
+
+/**
+ * The version label to suggest: "Pages 138, 139a, 140", "… (removed 45)". Long lists are
+ * cut to fit what the server takes (MAX_LABEL_LENGTH).
+ */
 export function defaultVersionLabel(base: readonly BasePage[], plan: Plan): string {
   const kept = plan.rows.filter((r) => r.action.kind !== "skip" && r.action.kind !== "choose");
   const labels = byLabel(kept).map((r) => r.page.label ?? "?");
-  const MAX = 6;
-  const list =
-    labels.length > MAX
-      ? `${labels.slice(0, MAX - 1).join(", ")} +${labels.length - MAX + 1} more`
-      : labels.join(", ");
-  const gone = namesOf(
-    base,
-    [...plan.removed].sort((a, b) => a - b),
-  );
-  const head = labels.length ? `${labels.length === 1 ? "Page" : "Pages"} ${list}` : "";
-  if (!gone) return head;
-  return head ? `${head} (removed ${gone})` : `Removed ${gone}`;
+  const gone = base
+    .filter((p) => plan.removed.includes(p.index))
+    .sort((a, b) => a.index - b.index)
+    .map(basePageName);
+  const build = (max: number) => {
+    const head = labels.length
+      ? `${labels.length === 1 ? "Page" : "Pages"} ${listed(labels, max)}`
+      : "";
+    if (gone.length === 0) return head;
+    const cut = listed(gone, max);
+    return head ? `${head} (removed ${cut})` : `Removed ${cut}`;
+  };
+  let max = 6;
+  while (max > 2 && build(max).length > MAX_LABEL_LENGTH) max--;
+  return build(max).slice(0, MAX_LABEL_LENGTH);
 }

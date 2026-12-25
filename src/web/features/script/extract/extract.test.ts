@@ -479,7 +479,7 @@ describe("text", () => {
     expect(text.pages).toEqual([
       { page: 1, label: "1" },
       { page: 2, label: "2a" },
-      { page: 3, label: "3" },
+      { page: 3, label: "3", printed: false },
     ]);
     expect(text.confidence).toBe(1);
   });
