@@ -14,7 +14,12 @@ import type {
 } from "../../src/shared/api";
 import type { ServerMessage } from "../../src/shared/ws";
 import { SESSION_TTL_MS } from "../../src/worker/auth/cookie";
-import { loginLimits, recordFailure, retryAfter } from "../../src/worker/auth/rate-limit";
+import {
+  loginLimits,
+  rateLimitIp,
+  recordFailure,
+  retryAfter,
+} from "../../src/worker/auth/rate-limit";
 import { getDb, schema } from "../../src/worker/db/d1/client";
 import { BACKUP_PREFIX, backupD1, type ShowExport } from "../../src/worker/routes/backup";
 import { transferOwnership } from "../../src/worker/routes/shows";
@@ -95,6 +100,48 @@ describe("rate limiting", () => {
     // A minute later IP A has room again.
     await age(`login:emailip:${user.email}|${ipA}`, 61_000);
     expect((await login(user.email, PASSWORD, ipA)).status).toBe(200);
+  });
+
+  it("a burst of guesses sent at once can't slip past the limit", async () => {
+    const admin = await loginAdmin();
+    const user = await newUser(admin, "Burst");
+    const ip = "198.51.100.12";
+    const statuses = await Promise.all(
+      Array.from({ length: 25 }, () => login(user.email, "wrong-password!", ip)),
+    ).then((all) => all.map((r) => r.status));
+    expect(statuses.filter((s) => s === 401).length).toBeLessThanOrEqual(10);
+    expect(statuses.every((s) => s === 401 || s === 429)).toBe(true);
+    // The same for guesses at the current password of an open session.
+    const guess = () =>
+      post(
+        "/api/auth/password",
+        { currentPassword: "wrong-password!", newPassword: "another-long-pw" },
+        user.cookie,
+      );
+    const changes = await Promise.all(Array.from({ length: 25 }, guess));
+    expect(changes.filter((r) => r.status === 400).length).toBeLessThanOrEqual(10);
+  });
+
+  it("successful sign-ins never count, not even toward the IP's limit", async () => {
+    const admin = await loginAdmin();
+    const user = await newUser(admin, "Office");
+    const ip = "198.51.100.13";
+    for (let i = 0; i < 12; i++) expect((await login(user.email, PASSWORD, ip)).status).toBe(200);
+    const left = await env.DB.prepare(
+      "SELECT count(*) AS n FROM rate_limit_events WHERE key IN (?1, ?2)",
+    )
+      .bind(`login:ip:${ip}`, `login:email:${user.email}`)
+      .first<{ n: number }>();
+    expect(left?.n).toBe(0);
+  });
+
+  it("keys IPv6 by /64", () => {
+    expect(rateLimitIp("2001:db8:0:12::1")).toBe("2001:db8:0:12::/64");
+    expect(rateLimitIp("2001:DB8:0000:0012:abcd:1:2:3")).toBe("2001:db8:0:12::/64");
+    expect(rateLimitIp("::1")).toBe("0:0:0:0::/64");
+    expect(rateLimitIp("198.51.100.7")).toBe("198.51.100.7");
+    expect(rateLimitIp("::ffff:198.51.100.7")).toBe("::ffff:198.51.100.7");
+    expect(rateLimitIp("unknown")).toBe("unknown");
   });
 
   it("per email alone: 100 failures an hour (from anywhere) lock it", async () => {
@@ -641,6 +688,17 @@ describe("health, export, backups, headers", () => {
     expect(redactTokens("GET https://x/s/AbC_123-xyz?person=1 and /api/share/Zz9_-q failed")).toBe(
       "GET https://x/s/[token]?person=1 and /api/share/[token] failed",
     );
+    for (const p of [
+      "/invite/",
+      "/api/invites/",
+      "/reset/",
+      "/api/password-resets/",
+      "/confirm-email/",
+      "/api/email-changes/",
+    ]) {
+      expect(redactTokens(`${p}AbC_123-xyz/accept`)).toBe(`${p}[token]/accept`);
+    }
+    expect(redactTokens("/api/shows/abc/snapshot")).toBe("/api/shows/abc/snapshot");
   });
 
   it("production cookies are always Secure", async () => {
