@@ -12,6 +12,7 @@ import {
   type CustomFieldDef,
   type CustomFieldOptions,
   type CustomFieldType,
+  checkCustomValue,
   csvValue,
   customTableRef,
   guessFieldType,
@@ -130,6 +131,14 @@ export interface ImportOptions {
   customTableCount?: number;
 }
 
+/** A CSV column and the custom field it becomes. */
+interface ImportColumn {
+  column: string;
+  key: string;
+  type: CustomFieldType;
+  options: CustomFieldOptions;
+}
+
 /** The files that aren't a core table: each becomes a custom table (R9). */
 interface OtherCsv {
   name: string;
@@ -188,17 +197,15 @@ export function buildAirtableImport(
 
   /**
    * A CSV cell as a custom field value; a non-empty cell that doesn't read as the field's
-   * type (a bad date, "soon" as a duration) is left empty and counted in a warning.
+   * type (a bad date, "soon" as a duration, "TBD" as a URL) is left empty and counted in a
+   * warning. Checked as the op engine will, so one cell can't refuse the whole import.
    */
   const unreadable = new Map<string, number>();
-  const cellValue = (
-    where: string,
-    c: { column: string; type: CustomFieldType },
-    r: CsvRow,
-  ): unknown => {
+  const cellValue = (where: string, c: ImportColumn, r: CsvRow): unknown => {
     const raw = r[c.column];
-    const v = csvValue(c.type, raw);
-    if ((v === null || v === undefined) && raw?.trim()) {
+    const checked = checkCustomValue({ ...c, label: c.column }, csvValue(c.type, raw));
+    const v = "error" in checked ? null : checked.value;
+    if (v === null && raw?.trim()) {
       const k = `${where}: ${c.column}|${c.type}`;
       unreadable.set(k, (unreadable.get(k) ?? 0) + 1);
     }
@@ -232,13 +239,13 @@ export function buildAirtableImport(
       op: "create",
       table: "custom_fields",
       id: newId(),
-      fields: { table, key, label, type, options, position },
+      fields: { table, key, label: label.slice(0, 200), type, options, position },
     });
     created.custom_fields++;
     return key;
   };
-  /** Per core kind: CSV column → custom field (key, type). */
-  const extra = new Map<ImportKind, { column: string; key: string; type: CustomFieldType }[]>();
+  /** Per core kind: CSV column → custom field. */
+  const extra = new Map<ImportKind, ImportColumn[]>();
   for (const [kind, file] of kindFile) {
     const rows = byKind.get(kind) ?? [];
     for (const m of mapping.columns ?? []) {
@@ -260,7 +267,7 @@ export function buildAirtableImport(
         m.type === guess.type ? guess.options : selectChoices(m.type, rows, m.column);
       const key = newField(kind, m.label?.trim() || m.column, m.type, options);
       const list = extra.get(kind) ?? [];
-      list.push({ column: m.column, key, type: m.type });
+      list.push({ column: m.column, key, type: m.type, options });
       extra.set(kind, list);
     }
   }
@@ -304,7 +311,7 @@ export function buildAirtableImport(
       fields: { table: ref, name: "All rows", is_default: true, position: 0 },
     });
     created.custom_tables++;
-    const cols: { column: string; key: string; type: CustomFieldType }[] = [];
+    const cols: ImportColumn[] = [];
     for (const h of headers) {
       const guess = guessFieldType(
         h,
@@ -314,7 +321,7 @@ export function buildAirtableImport(
       const type = wanted && isCustomFieldType(wanted) ? wanted : guess.type;
       const options = type === guess.type ? guess.options : selectChoices(type, rows, h);
       const key = newField(ref, h.trim(), type, options);
-      cols.push({ column: h, key, type });
+      cols.push({ column: h, key, type, options });
     }
     const primary = cols.find((c) => c.type === "text" || c.type === "longtext") ?? cols[0];
     if (primary) {
@@ -716,7 +723,8 @@ function selectChoices(type: CustomFieldType, rows: CsvRow[], column: string): C
     const t = r[column]?.trim() ?? "";
     return type === "multiselect" ? splitList(t) : t ? [t] : [];
   });
-  const distinct = [...new Set(values)].slice(0, 200);
+  // What a field may have (`checkFieldOptions`); cells with other values are left empty.
+  const distinct = [...new Set(values)].filter((v) => v.length <= 200).slice(0, 200);
   return {
     choices: distinct.map((value, i) => ({ value, color: colors[i % colors.length] as string })),
   };
