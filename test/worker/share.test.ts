@@ -132,6 +132,13 @@ describe("share links", () => {
       await api(`/api/shows/${showId}/share-links`, { cookie: admin })
     ).json()) as ShareLinksResponse;
     expect(list.links.map((l) => l.id)).toEqual([link.id, byEditor.link.id]);
+    // Who made each, still named once they've left the show.
+    expect(byEditor.link).toMatchObject({ createdBy: editor.id, createdByName: "Editor" });
+    expect((await post(`/api/shows/${showId}/leave`, {}, editor.cookie)).status).toBe(200);
+    const after = (await (
+      await api(`/api/shows/${showId}/share-links`, { cookie: admin })
+    ).json()) as ShareLinksResponse;
+    expect(after.links.map((l) => l.createdByName)).toEqual([link.createdByName, "Editor"]);
     // Only a hash of the token is stored.
     const row = await env.DB.prepare("SELECT token_hash FROM share_links WHERE id = ?")
       .bind(link.id)

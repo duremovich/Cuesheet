@@ -271,6 +271,7 @@ export function SharingSection() {
                   <strong>{l.label || describe(l, viewName)}</strong>
                   {l.label && <span className="muted"> · {describe(l, viewName)}</span>}
                   <span className={styles.meta}>
+                    {`Made by ${l.createdBy === ws.userId ? "you" : l.createdByName} · `}
                     {st === "active"
                       ? l.expiresAt
                         ? `Expires ${when(l.expiresAt)}`

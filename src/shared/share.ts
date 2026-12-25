@@ -62,6 +62,8 @@ export interface ShareLinkDTO {
   options: ShareOptions;
   label: string | null;
   createdBy: string;
+  /** Their name now, whether or not they're still in the show. */
+  createdByName: string;
   createdAt: number;
   expiresAt: number | null;
   revokedAt: number | null;

@@ -1497,7 +1497,8 @@ position is kept outside React.
   is refused/revoked the page re-resolves and shows the 404/410 page (`share-gone`).
 - **Show settings → Sharing** (`show/ShareSettings.tsx`, editors and owner): pick a shared
   view (live or "as a print layout") or a print layout, session (notes presets), expiry,
-  label → the link once (`share-scope-note` states what it shows); Regenerate / Revoke
+  label → the link once (`share-scope-note` states what it shows); the list
+  says who made each (`createdByName`, also for people since removed); Regenerate / Revoke
   per link. This browser remembers the links it made (`ShareSettingsTokens.ts`,
   `cuesheet.shareLinks.<showId>`) to copy again and for "Distribute notes"; revoking
   forgets it. The owner's **Download backup** is its own section (Show settings → Backup).
