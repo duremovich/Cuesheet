@@ -232,7 +232,7 @@ export function TeamPage({ user }: { user: UserDTO }) {
                     )}
                     {confirm?.kind === "remove" && confirm.userId === m.userId && (
                       <ConfirmStrip
-                        text={`Remove ${m.name} from ${team.name}? They lose the team's shows, except any they were added to directly.`}
+                        text={`Remove ${m.name} from ${team.name}? They lose the team's shows, except any they were added to directly. Share links they made in the shows they lose stop working.`}
                         confirmLabel="Remove"
                         onCancel={() => setConfirm(null)}
                         onConfirm={() => {
@@ -364,7 +364,7 @@ export function TeamPage({ user }: { user: UserDTO }) {
                 </button>
                 {confirm?.kind === "leave" && (
                   <ConfirmStrip
-                    text={`Leave ${team.name}? You lose its shows, except any you were added to directly.`}
+                    text={`Leave ${team.name}? You lose its shows, except any you were added to directly. Share links you made in the shows you lose stop working.`}
                     confirmLabel="Leave team"
                     onCancel={() => setConfirm(null)}
                     onConfirm={() => {

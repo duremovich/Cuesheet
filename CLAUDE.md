@@ -1612,7 +1612,10 @@ position is kept outside React.
   owner; never the owner's row. Team members reach every show of the team, including later
   ones.
 - **`refreshAccess(env, db, {showIds, userIds})`** after anything that can move access:
-  for each pair, the effective role → `ShowDO.notifyRole`, none → `disconnectUser`. Called
+  for each pair, the effective role → `ShowDO.notifyRole`, none → `disconnectUser`,
+  and the live share links they made in that show are revoked (one UPDATE for all pairs,
+  their sockets closed; someone who still has any access keeps theirs, whatever the role;
+  regenerating a link makes it yours, so it survives its first maker). Called
   by team member add / role change / removal / leave, team transfer, moving a show in or
   out of a team (old + new team's members), and direct member add / change / removal /
   leave on a team show. A new route that changes access must call it.

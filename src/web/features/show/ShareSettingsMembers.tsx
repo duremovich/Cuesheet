@@ -246,7 +246,7 @@ export function MembersSection({
                     text={
                       m.teamRole
                         ? `Remove ${m.name} from ${ws.showName}? They keep their access through the team.`
-                        : `Remove ${m.name} from ${ws.showName}? Their open tabs lose access at once.`
+                        : `Remove ${m.name} from ${ws.showName}? Their open tabs lose access at once, and share links they made stop working.`
                     }
                     confirmLabel="Remove"
                     onCancel={() => setConfirm(null)}
@@ -318,7 +318,7 @@ export function MembersSection({
               text={
                 mine.teamRole
                   ? `Leave ${ws.showName}? You keep your access through the team.`
-                  : `Leave ${ws.showName}? You'll need to be added again to come back.`
+                  : `Leave ${ws.showName}? You'll need to be added again to come back, and share links you made stop working.`
               }
               confirmLabel="Leave"
               onCancel={() => setConfirm(null)}
@@ -410,7 +410,7 @@ function ShowTeam({
     }
     if (info.teamId) {
       parts.push(
-        `Members of ${info.teamName} lose access unless they were added to this show directly.`,
+        `Members of ${info.teamName} lose access unless they were added to this show directly, and share links made by anyone who loses access stop working.`,
       );
     }
     return parts.join(" ");
