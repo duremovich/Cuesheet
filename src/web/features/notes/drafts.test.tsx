@@ -3,6 +3,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newId } from "../../../shared/ids";
+import { ApiError, api } from "../../lib/api";
 import { useShowStore } from "../../lib/show-store";
 import { cleanup, click, press, setInputValue, wait } from "../../test/dom";
 import { fakeShow } from "../../test/show";
@@ -185,6 +186,68 @@ describe("the compose box while a note is saving", () => {
     expect(box().value).toBe("");
     expect(pendingFiles()).toEqual([]);
     expect(byLabel<HTMLSelectElement>("Priority").value).toBe("");
+  });
+
+  it("a note sent again after its answer got lost is saved once", async () => {
+    const saved = vi.fn();
+    await show.open(<NoteCompose subject={null} onSaved={saved} />);
+    // The server takes the note, but the answer never comes back.
+    vi.spyOn(api, "mutate").mockImplementationOnce(async (_id, req) => {
+      show.apply(req.ops);
+      throw new TypeError("Failed to fetch");
+    });
+    setInputValue(box(), "first");
+    press("Enter", {}, box());
+    await wait(5);
+    expect(box().value).toBe("first");
+    expect(saved).not.toHaveBeenCalled();
+
+    // The server refuses the id it has.
+    const id = [...show.data.tables.notes.keys()][0] as string;
+    vi.mocked(api.mutate).mockImplementationOnce(async (_id, req) => {
+      expect(req.ops[0]).toMatchObject({ op: "create", id });
+      throw new ApiError(400, `notes ${id} already exists`, 0);
+    });
+    press("Enter", {}, box());
+    await wait(5);
+    expect(saved).toHaveBeenCalledWith(expect.objectContaining({ id }));
+    expect(box().value).toBe("");
+    expect(show.data.tables.notes.size).toBe(1);
+
+    // The same text again is a new note.
+    setInputValue(box(), "first");
+    press("Enter", {}, box());
+    await wait(5);
+    expect(show.data.tables.notes.size).toBe(2);
+  });
+
+  it("a failed note that arrived over the socket meanwhile isn't sent again; an edited one is new", async () => {
+    await show.open(<NoteCompose subject={null} />);
+    const lose = () =>
+      vi.mocked(api.mutate).mockImplementationOnce(async (_id, req) => {
+        show.apply(req.ops);
+        throw new TypeError("Failed to fetch");
+      });
+    lose();
+    setInputValue(box(), "first");
+    press("Enter", {}, box());
+    await wait(5);
+    await show.remote([]);
+    press("Enter", {}, box());
+    await wait(5);
+    expect(box().value).toBe("");
+    expect(show.sent).toEqual([]);
+
+    show.fail = new Error("offline");
+    setInputValue(box(), "second");
+    press("Enter", {}, box());
+    await wait(5);
+    show.fail = null;
+    setInputValue(box(), "second, longer");
+    press("Enter", {}, box());
+    await wait(5);
+    const ids = show.sent.map((ops) => (ops[0] as { id: string }).id);
+    expect(new Set(ids).size).toBe(2);
   });
 
   it("keeps everything when the save fails", async () => {

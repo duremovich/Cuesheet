@@ -146,9 +146,12 @@ describe("ops: validation", () => {
     // Malformed ops.
     expect(await stub.mutate(ctx(), [{ op: "explode" }])).toMatchObject({ ok: false, opIndex: 0 });
     expect(await stub.mutate(ctx(), "nope")).toMatchObject({ ok: false });
+    // The note compose box relies on this exact answer (`noteAlreadySaved`).
     expect(await stub.mutate(ctx(), [cue(id)])).toMatchObject({
       ok: false,
-      error: /already exists/,
+      status: 400,
+      opIndex: 0,
+      error: `cues ${id} already exists`,
     });
   });
 

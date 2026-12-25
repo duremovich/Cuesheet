@@ -3,6 +3,7 @@ import type { MutateRequest, MutateResponse, Op, SnapshotResponse } from "../../
 import type { AnyRow, TableName } from "../../shared/tables";
 import { ORDERED_TABLES, TABLE_NAMES } from "../../shared/tables";
 import type { OpsMessage } from "../../shared/ws";
+import { ApiError } from "./api";
 import { applyResolved, emptyData, resolveLocal, type ShowData } from "./show-state";
 import { ShowStoreImpl, type ShowTransport } from "./show-store";
 
@@ -73,9 +74,9 @@ function deferred<T>(): Deferred<T> {
 function setup() {
   const server = new FakeServer();
   const calls: { req: MutateRequest; d: Deferred<MutateResponse> }[] = [];
-  const transport: ShowTransport = {
+  const transport = {
     snapshot: vi.fn(async () => server.snapshot()),
-    mutate: (req) => {
+    mutate: (req: MutateRequest) => {
       const d = deferred<MutateResponse>();
       calls.push({ req, d });
       return d.promise;
@@ -90,7 +91,7 @@ function setup() {
     call.d.resolve(res);
     return res;
   };
-  return { server, store, calls, releaseNext };
+  return { server, store, calls, releaseNext, transport };
 }
 
 const cue = (id: string, number: string, placement: object = {}): Op => ({
@@ -332,6 +333,41 @@ describe("ShowStore", () => {
     await done;
     expect(numbers(store)).toEqual(["0", "1", "2", "3", "4", "5"]);
     expect(store.version).toBe(server.data.version);
+  });
+
+  it("a refetch that fails is tried again until one works", async () => {
+    vi.useFakeTimers();
+    try {
+      const { server, store, transport } = setup();
+      await store.load();
+      server.apply({ clientId: "x", ops: [cue("c1", "1")] }); // we miss this one
+      const r2 = server.apply({ clientId: "x", ops: [cue("c2", "2")] });
+      transport.snapshot
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockRejectedValueOnce(new Error("offline"));
+      store.handleServerMessage(server.message(r2, "x"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(numbers(store)).toEqual([]);
+      expect(store.status).toBe("ready");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(numbers(store)).toEqual(["1", "2"]);
+      const calls = transport.snapshot.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(transport.snapshot).toHaveBeenCalledTimes(calls);
+
+      // No access any more, or the show was left: no more tries.
+      transport.snapshot.mockRejectedValueOnce(new ApiError(404, "Show not found"));
+      await store.refresh();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(transport.snapshot).toHaveBeenCalledTimes(calls + 1);
+      transport.snapshot.mockRejectedValueOnce(new Error("offline"));
+      await store.refresh();
+      store.dispose();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(transport.snapshot).toHaveBeenCalledTimes(calls + 2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("buffers messages that arrive while the snapshot loads", async () => {
