@@ -54,6 +54,10 @@ same people to every show by hand, and the owner was a bottleneck for every new 
   original one. Leaving or being removed from a show or team, and handing a show over,
   end the invites that person made into it. Expired invites stay listed for 30 days so
   they can be reissued.
+- **An invite for an email that has an account by now** (say, invited to two shows before
+  signing up) is accepted signed in as that account, and only that one. It is used up only
+  when it gives access; it never lowers a role, and raises one only where its inviter could
+  do so in the Members list.
 - **Email through Resend, optional.** With the `RESEND_API_KEY` secret set, invites and
   "you were added" notices are emailed (`src/worker/email.ts`); without it nothing is sent
   and everything works by copying the link. Sending never fails the request: the response

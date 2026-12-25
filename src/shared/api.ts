@@ -276,6 +276,8 @@ export interface CreateInviteResponse {
 
 export interface InviteInfoResponse {
   email: string;
+  /** The email has an account: it accepts signed in (set only then). */
+  hasAccount?: boolean;
   /** The show the account joins on accept, if any. */
   showName?: string | null;
   role?: Role | null;
@@ -364,6 +366,7 @@ export interface MyAccessResponse {
   pendingEmail: PendingEmailChange | null;
 }
 
+/** For a new account; an existing one accepts signed in, with an empty body. */
 export interface AcceptInviteRequest {
   name: string;
   password: string;

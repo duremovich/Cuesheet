@@ -1,14 +1,18 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { type InviteInfoResponse, MIN_PASSWORD_LENGTH } from "../../shared/api";
+import {
+  type AcceptInviteRequest,
+  type InviteInfoResponse,
+  MIN_PASSWORD_LENGTH,
+} from "../../shared/api";
 import { withArticle } from "../features/teams/roleText";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import styles from "./pages.module.css";
 
 export function InvitePage() {
   const { token = "" } = useParams();
-  const { setUser } = useAuth();
+  const { user, setUser, logout } = useAuth();
   const navigate = useNavigate();
   const [invite, setInvite] = useState<InviteInfoResponse | null>(null);
   const email = invite?.email ?? null;
@@ -16,30 +20,85 @@ export function InvitePage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api
-      .getInvite(token)
-      .then(setInvite)
-      .catch(() => setInvalid(true));
+  /** Why the invite couldn't be read (offline, rate limit), as opposed to a dead link. */
+  const [loadError, setLoadError] = useState<string | null>(null);
+  // Not percent-encoded, so the token is recognised (and redacted) in logs.
+  const signIn = `/login?next=/invite/${token}`;
+
+  const load = useCallback(async () => {
+    setLoadError(null);
+    try {
+      setInvite(await api.getInvite(token));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) setInvalid(true);
+      else if (err instanceof ApiError) setLoadError(err.message);
+      else setLoadError("Couldn't reach the server. Check your connection.");
+    }
   }, [token]);
 
-  async function onSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function accept(body?: AcceptInviteRequest) {
     setBusy(true);
     setError(null);
     try {
-      const res = await api.acceptInvite(token, {
-        name: String(form.get("name") ?? ""),
-        password: String(form.get("password") ?? ""),
-      });
+      const res = await api.acceptInvite(token, body);
       setUser(res.user);
       navigate("/", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not accept invite");
       setBusy(false);
+      // The email got an account meanwhile: show how to accept with it.
+      if (err instanceof ApiError && err.status === 409) void load();
     }
   }
+
+  function onSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    void accept({
+      name: String(form.get("name") ?? ""),
+      password: String(form.get("password") ?? ""),
+    });
+  }
+
+  async function switchAccount() {
+    setBusy(true);
+    try {
+      await logout();
+      navigate(signIn);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not sign out");
+      setBusy(false);
+    }
+  }
+
+  const joinsSomething = !!(invite?.showName || invite?.teamName);
+  const joins = (
+    <>
+      {invite?.showName && (
+        <>
+          {" "}
+          You'll join <strong data-testid="invite-show">{invite.showName}</strong> as{" "}
+          {withArticle(invite.role ?? "member")}.
+        </>
+      )}
+      {invite?.teamName && (
+        <>
+          {" "}
+          You'll join the team <strong data-testid="invite-team">{invite.teamName}</strong> as{" "}
+          {withArticle(invite.teamRole ?? "member")}.
+        </>
+      )}
+    </>
+  );
+  const problem = error && (
+    <p className="error" role="alert">
+      {error}
+    </p>
+  );
 
   return (
     <main className={styles.centered}>
@@ -53,25 +112,55 @@ export function InvitePage() {
             <Link to="/login">Go to sign in</Link>
           </>
         )}
-        {!invalid && email === null && <p className="muted">Checking invite…</p>}
-        {email && (
+        {loadError && !invite && (
+          <>
+            <p className="error" role="alert">
+              {loadError}
+            </p>
+            <button type="button" onClick={() => void load()}>
+              Try again
+            </button>
+          </>
+        )}
+        {!invalid && !loadError && (!invite || (invite.hasAccount && user === undefined)) && (
+          <p className="muted">Checking invite…</p>
+        )}
+        {invite?.hasAccount && user !== undefined && (
+          <div className={styles.form}>
+            <p style={{ margin: 0 }}>
+              <strong data-testid="invite-email">{email}</strong> already has an account.{joins}
+            </p>
+            {problem}
+            {!user && (
+              <Link to={signIn}>
+                {joinsSomething ? "Sign in to accept this invite" : "Go to sign in"}
+              </Link>
+            )}
+            {user && user.email !== email && (
+              <>
+                <p style={{ margin: 0 }}>You're signed in as {user.email}.</p>
+                <button type="button" disabled={busy} onClick={() => void switchAccount()}>
+                  Sign out and use {email}
+                </button>
+              </>
+            )}
+            {user && user.email === email && joinsSomething && (
+              <button
+                type="button"
+                className="primary"
+                disabled={busy}
+                onClick={() => void accept()}
+              >
+                Join
+              </button>
+            )}
+            {user && <Link to="/">Go to your shows</Link>}
+          </div>
+        )}
+        {email && !invite?.hasAccount && (
           <form className={styles.form} onSubmit={onSubmit}>
             <p style={{ margin: 0 }}>
-              Setting up the account for <strong data-testid="invite-email">{email}</strong>.
-              {invite?.showName && (
-                <>
-                  {" "}
-                  You'll join <strong data-testid="invite-show">{invite.showName}</strong> as{" "}
-                  {withArticle(invite.role ?? "member")}.
-                </>
-              )}
-              {invite?.teamName && (
-                <>
-                  {" "}
-                  You'll join the team <strong data-testid="invite-team">{invite.teamName}</strong>{" "}
-                  as {withArticle(invite.teamRole ?? "member")}.
-                </>
-              )}
+              Setting up the account for <strong data-testid="invite-email">{email}</strong>.{joins}
             </p>
             <label>
               Your name
@@ -88,11 +177,7 @@ export function InvitePage() {
               />
             </label>
             <span className="muted">At least {MIN_PASSWORD_LENGTH} characters.</span>
-            {error && (
-              <p className="error" role="alert">
-                {error}
-              </p>
-            )}
+            {problem}
             <button type="submit" className="primary" disabled={busy}>
               Create account
             </button>
