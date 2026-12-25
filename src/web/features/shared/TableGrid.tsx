@@ -367,6 +367,8 @@ export function TableGrid<V>(config: TableConfig<V>) {
         columns={view.columns}
         rows={view.rows}
         groups={view.groups}
+        sort={view.sort}
+        sortColumns={view.sortColumns}
         colorRules={view.colorRules}
         rowId={config.rowId}
         viewId={view.viewId}
@@ -429,6 +431,8 @@ export function TableGrid<V>(config: TableConfig<V>) {
             ref={chrome.grid}
             aria-label={`${config.label} (gallery)`}
             {...(view.groups ? { groups: view.groups } : { rows: view.rows ?? [] })}
+            sort={view.sort}
+            sortColumns={view.sortColumns}
             rowId={config.rowId}
             columns={view.columns}
             titleKey={config.gallery.titleKey}

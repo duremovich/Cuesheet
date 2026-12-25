@@ -323,7 +323,7 @@ export function TeamPage({ user }: { user: UserDTO }) {
             )}
             {team.role === "owner" && shows.length > 0 && (
               <p className={`muted ${teamStyles.cardSection}`} style={{ margin: 0 }}>
-                To delete the team, move its shows out (or delete them) first.
+                To delete the team, move its shows out first.
               </p>
             )}
             {team.role === "owner" && shows.length === 0 && (

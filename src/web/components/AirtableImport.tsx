@@ -20,7 +20,7 @@ import {
 } from "../../shared/custom-fields";
 import type { ImportResponse } from "../../shared/ops";
 import { DATA_TABLES } from "../../shared/tables";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
 import { useApiErrorHandler } from "../lib/auth";
 import { useShowStoreInstance } from "../lib/show-store";
 import styles from "./AirtableImport.module.css";
@@ -126,6 +126,8 @@ export function AirtableImport({
   const [result, setResult] = useState<ImportResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<FilePreview[] | null>(null);
+  /** The user agreed to add to a show that has data (for the files chosen last). */
+  const agreed = useRef(false);
 
   useImperativeHandle(ref, () => ({ open: () => input.current?.click() }), []);
 
@@ -134,15 +136,11 @@ export function AirtableImport({
     e.target.value = "";
     if (files.length === 0) return;
     // Asked right away (before reading the files), so the question comes with the click.
+    agreed.current = false;
     const state = store.getState();
     if (DATA_TABLES.some((t) => state.tables[t].size > 0) || state.tables.custom_rows.size > 0) {
-      const n = state.order.cues.length;
-      const what =
-        n > 0 || state.tables.custom_rows.size === 0 ? `${n} ${n === 1 ? "cue" : "cues"}` : "data";
-      const ok = window.confirm(
-        `This show already has ${what}. Import anyway? Rows will be added, not merged.`,
-      );
-      if (!ok) return;
+      if (!confirmAppend()) return;
+      agreed.current = true;
     }
     setError(null);
     setResult(null);
@@ -156,24 +154,43 @@ export function AirtableImport({
     }
   }
 
-  async function runImport(previews: FilePreview[]) {
-    // The server refuses (409) to import into a show with data unless told to append (the
-    // user agreed to that when choosing the files).
+  function confirmAppend(): boolean {
     const state = store.getState();
-    const append =
-      DATA_TABLES.some((t) => state.tables[t].size > 0) || state.tables.custom_rows.size > 0;
+    const n = state.order.cues.length;
+    const what = n > 0 ? `${n} ${n === 1 ? "cue" : "cues"}` : "data";
+    return window.confirm(
+      `This show already has ${what}. Import anyway? Rows will be added, not merged.`,
+    );
+  }
+
+  async function runImport(previews: FilePreview[]) {
+    // The server refuses (409) to import into a show with data unless told to append, which
+    // is only sent when the user agreed: data can arrive while the preview is open.
+    const shown = preview;
     setPreview(null);
     setBusy(true);
     setError(null);
     setResult(null);
     try {
-      setResult(
-        await api.importAirtable(
+      const send = () =>
+        api.importAirtable(
           showId,
           previews.map((p) => p.file),
-          { clientId: store.clientId, append, mapping: mappingOf(previews) },
-        ),
-      );
+          { clientId: store.clientId, append: agreed.current, mapping: mappingOf(previews) },
+        );
+      let done: ImportResponse;
+      try {
+        done = await send();
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 409) || agreed.current) throw err;
+        if (!confirmAppend()) {
+          setPreview(shown);
+          return;
+        }
+        agreed.current = true;
+        done = await send();
+      }
+      setResult(done);
       await store.refresh();
     } catch (err) {
       setError(handleError(err));

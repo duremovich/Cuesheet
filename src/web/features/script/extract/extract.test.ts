@@ -306,6 +306,13 @@ describe("PDF page labels among other margin numbers", () => {
     // A page on its own: the form of the labels it'll sit among decides.
     expect(chooseLabels([["11.12.26", "138"]], "#")).toEqual([1]);
     expect(chooseLabels([[], ["5"]])).toEqual([-1, 0]);
+    // A lone number between consecutive labels it can't sit between isn't the label...
+    expect(chooseLabels([["14"], ["3"], ["16"], ["17"]])).toEqual([0, -1, 0, 0]);
+    expect(chooseLabels([["33"], ["11.1.26"], ["35"]])).toEqual([0, -1, 0]);
+    // ...but a page that's merely out of order, or an insert, keeps its own.
+    expect(chooseLabels([["14"], ["3"], ["15"]])).toEqual([0, 0, 0]);
+    expect(chooseLabels([["14"], ["15a"], ["16"]])).toEqual([0, 0, 0]);
+    expect(chooseLabels([["1"], ["2"], ["1"], ["2"]])).toEqual([0, 0, 0, 0]);
   });
 
   it("pdfPageSummaries: a single replacement page's label and first body line", async () => {
@@ -424,6 +431,30 @@ describe("DOCX", () => {
       "Before the box. After the box.",
       "JOE",
       "Hello.",
+    ]);
+  });
+
+  it("tracked changes: moved text imports once, at its new place; deleted text doesn't", async () => {
+    const run = (text: string, tag = "w:t") => `<w:r><${tag}>${text}</${tag}></w:r>`;
+    const text = await extractDocx(
+      await docx([
+        para("One."),
+        // The paragraph mark is tracked too: a self-closing w:moveFrom / w:del in its rPr.
+        '<w:p><w:pPr><w:rPr><w:moveFrom w:id="1" w:author="A"/></w:rPr></w:pPr>' +
+          '<w:moveFromRangeStart w:id="2" w:name="move1"/>' +
+          `<w:moveFrom w:id="3" w:author="A">${run("Moved line.")}</w:moveFrom>` +
+          '<w:moveFromRangeEnd w:id="2"/></w:p>',
+        `<w:p>${run("Two")}<w:del w:id="4" w:author="A"><w:r><w:br w:type="page"/><w:lastRenderedPageBreak/><w:delText>, cut</w:delText></w:r></w:del>${run(".")}</w:p>`,
+        `<w:p><w:moveTo w:id="5" w:author="A">${run("Moved line.")}</w:moveTo></w:p>`,
+        `<w:p><w:ins w:id="6" w:author="A">${run("Added.")}</w:ins></w:p>`,
+      ]),
+    );
+    expect(text.blocks.map((b) => `${b.page} ${b.text}`)).toEqual([
+      "1 One.",
+      "1 Two",
+      "2 .",
+      "2 Moved line.",
+      "2 Added.",
     ]);
   });
 

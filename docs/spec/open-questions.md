@@ -194,7 +194,10 @@ Things the first build had to decide; each is easy to change.
   "Download backup" and Durable Object PITR, which (as far as we know) needs an admin
   route calling the Storage API. Build that route, and an import of `export.json`?
 - **One share cookie per show per browser.** Opening a second link of the same show in
-  one browser replaces the first (its tab keeps working until it reloads). Rare enough?
+  one browser replaces the first's cookie: the first tab keeps its live connection, but
+  anything it asks for from then on (a file, a reconnect, a reload) is answered with the
+  second link's scope, so it can go empty or show the other link's data. Neither link shows
+  more than it would on its own. Rare enough?
 - **Compatibility date** is 2026-08-22, the newest the local test runtime
   (`@cloudflare/vitest-pool-workers`) supports; bump it together with that package.
 

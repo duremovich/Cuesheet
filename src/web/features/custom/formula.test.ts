@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { qty } from "../../../shared/formula";
 import type { CustomFieldRow, CustomValues } from "../../../shared/tables";
 import type { Column } from "../../components/grid/types";
+import { copyText, formatValue } from "../../components/grid/values";
 import { emptyData } from "../../lib/show-state";
 import type { ShowStore } from "../../lib/show-store";
 import { customColumns, customEditOps } from "./columns";
@@ -129,6 +130,14 @@ describe("formula custom fields", () => {
     expect(customEditOps("surfaces", "r1", fields, "name", "x")).toBeNull();
   });
 
+  it("numbers copy as stored, whatever decimals they show", () => {
+    const [col] = build([field("gain", "number", { decimals: 1 })]);
+    if (!col) throw new Error("no column");
+    expect(formatValue(col, 1234.5678)).toBe((1234.6).toLocaleString());
+    expect(copyText(col, 1234.5678)).toBe("1234.5678");
+    expect(copyText(col, null)).toBe("");
+  });
+
   it("sensitive values never reach formulas, directly or through a link's name", () => {
     const secret: Row = { ...row, custom: { pin: "1234", gain: 3 } };
     const cols = build([
@@ -140,7 +149,7 @@ describe("formula custom fields", () => {
     expect(get("leak")).toMatchObject({ code: "#HIDDEN" });
     expect(get("leak2")).toMatchObject({ code: "#HIDDEN" });
 
-    // A link's records expose their name only, and a sensitive primary never names a row.
+    // Through a link a sensitive field is #HIDDEN too (lookup.test.ts), and a sensitive primary never names a row.
     const data = emptyData();
     const tableId = "t1";
     data.tables.custom_tables.set(tableId, {

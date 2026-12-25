@@ -10,6 +10,7 @@ import { Link, useSearchParams } from "react-router";
 import type { FieldOption } from "../../../shared/tables";
 import { optionColor } from "../../components/grid/Chip";
 import { type ShowState, useShowStore } from "../../lib/show-store";
+import { UrlWrites } from "../../lib/urlWrites";
 import { openNotesByScene } from "../cues/cueViews";
 import { openNoteCounts } from "../notes/compose";
 import { NoteCompose, type NoteComposeHandle } from "../notes/NoteCompose";
@@ -101,7 +102,7 @@ export function TechPage() {
     [setCurrent],
   );
 
-  const writtenUrl = useRef<string | null>(urlCue);
+  const [written] = useState(() => new UrlWrites(urlCue));
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the resolved cue changes
   useEffect(() => {
     if (state.status !== "ready") return;
@@ -114,7 +115,7 @@ export function TechPage() {
       if (cur !== current) setCur(current);
       writePref(lastCueKey, current);
       if (params.get("cue") !== current) {
-        writtenUrl.current = current;
+        written.wrote(current);
         setParams(
           (prev) => {
             const next = new URLSearchParams(prev);
@@ -133,8 +134,7 @@ export function TechPage() {
   // A `?cue=` we didn't write (back/forward, a link): adopt it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when the URL changes
   useEffect(() => {
-    if (urlCue && urlCue !== writtenUrl.current && urlCue !== curRef.current) {
-      writtenUrl.current = urlCue;
+    if (!written.arrived(urlCue) && urlCue && urlCue !== curRef.current) {
       setCurrent(urlCue);
     }
   }, [urlCue]);

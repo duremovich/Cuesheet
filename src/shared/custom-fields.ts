@@ -6,7 +6,7 @@
 
 import { parseDate, parseDateTime, parseDuration, parseTimecode } from "./custom-values";
 import { isValidId } from "./ids";
-import { isPixelSize, MAX_LENGTH_M, parseLength, parsePixelSize } from "./units";
+import { isPixelSize, MAX_LENGTH_M, parseLength, parsePixelSize, ungroupNumber } from "./units";
 
 export const CUSTOM_FIELD_TYPES = [
   "text",
@@ -546,7 +546,7 @@ export function csvValue(type: CustomFieldType, raw: string | undefined): unknow
     case "checkbox":
       return t.toLowerCase() === "checked" || t.toLowerCase() === "true" || t === "1";
     case "number": {
-      const n = Number(t.replace(/,/g, ""));
+      const n = Number(ungroupNumber(t));
       return Number.isFinite(n) ? n : null;
     }
     case "date":

@@ -148,7 +148,9 @@ export function exportAllTables(
   for (const t of customTablesInOrder(data.tables.custom_tables)) {
     const label = t.label || "Untitled table";
     let file = csvFileName(label);
-    for (let n = 2; used.has(file); n++) file = csvFileName(`${label} ${n}`);
+    // The number goes on the cut name: a long label's end is cut off, a number after it too.
+    const stem = file.replace(/\.csv$/, "");
+    for (let n = 2; used.has(file); n++) file = `${stem.slice(0, 115).trimEnd()} ${n}.csv`;
     used.add(file);
     const rows = rowsOf(data, "custom_rows").filter(
       (r) => (r as unknown as { table_id: string }).table_id === t.id,

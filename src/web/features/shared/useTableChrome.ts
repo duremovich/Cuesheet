@@ -8,6 +8,7 @@ import { useLocation, useNavigationType, useSearchParams } from "react-router";
 import type { Column, DataGridHandle, GridAction } from "../../components/grid/types";
 import { scrollKey, scrollMemory, shouldRestore } from "../../lib/scrollMemory";
 import { useShowStoreInstance } from "../../lib/show-store";
+import { UrlWrites } from "../../lib/urlWrites";
 import { type AnyTabKey, tabInfo } from "../show/tabs";
 import { useWorkspace } from "../show/workspace";
 
@@ -64,12 +65,12 @@ export function useTableChrome<Row>(opts: {
   );
   const mountRow = useRef(urlRow);
   const pendingFocus = useRef<string | null>(restoreScroll ? null : urlRow);
-  const lastWritten = useRef<string | null>(urlRow);
+  const [written] = useState(() => new UrlWrites(urlRow));
   // A ⌘K jump (router state), or a URL row we didn't write ourselves (back/forward).
   // biome-ignore lint/correctness/useExhaustiveDependencies: location.key marks a new navigation
   useEffect(() => {
     if (focusState) pendingFocus.current = focusState;
-    else if (urlRow && urlRow !== lastWritten.current) pendingFocus.current = urlRow;
+    else if (!written.arrived(urlRow) && urlRow) pendingFocus.current = urlRow;
   }, [location.key]);
   const hasRow = opts.hasRow;
   useEffect(() => {
@@ -80,7 +81,7 @@ export function useTableChrome<Row>(opts: {
       pendingFocus.current = null;
       toast(`That ${noun} no longer exists.`);
       if (searchParams.get(param) === id) {
-        lastWritten.current = null;
+        written.wrote(null);
         setSearchParams(
           (prev) => {
             const next = new URLSearchParams(prev);
@@ -120,8 +121,8 @@ export function useTableChrome<Row>(opts: {
     (id: string | null) => {
       setActiveRow(id);
       if (id === null) return; // keep the last row in the URL when on a group header
-      if (id === lastWritten.current) return;
-      lastWritten.current = id;
+      if (id === written.current) return;
+      written.wrote(id);
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
@@ -131,7 +132,7 @@ export function useTableChrome<Row>(opts: {
         { replace: true, preventScrollReset: true },
       );
     },
-    [param, setSearchParams],
+    [param, setSearchParams, written],
   );
 
   // --- Row panel (Space / expand icon); it follows the active row while open ---

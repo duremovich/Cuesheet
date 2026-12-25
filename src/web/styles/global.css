@@ -73,7 +73,8 @@ button:hover:not(:disabled) {
   background: var(--color-surface-hover);
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }

@@ -13,7 +13,7 @@ import { attachmentColumn } from "../attachments/Attachments";
 import { attachmentsOf } from "../attachments/selectors";
 import type { FieldDef } from "../views/evaluate";
 import { evaluateFormulaField, type FormulaScope } from "./formula";
-import { lookupColumn } from "./lookup";
+import { linkedRecord, lookupColumn } from "./lookup";
 import { searchTarget, targetLabel } from "./model";
 import {
   formatDateTime,
@@ -242,6 +242,9 @@ export function customColumns<V>(
     columns: [...ctx.baseColumns, ...cols],
     formulas,
     fallback: ctx.fallbackRecord,
+    rowId: (v) => rowOf(v).id,
+    // The fields are all of one table.
+    linked: (key, item) => linkedRecord(store.getState(), fields[0]?.table ?? "", key, item),
   };
   const out = cols.map((c) => {
     const f = formulas.get(c.key);

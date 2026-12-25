@@ -219,6 +219,95 @@ describe("lookup fields", () => {
     );
   });
 
+  it("formulas read the fields of linked records, and on through their links", () => {
+    const d = show();
+    d.tables.scenes.set("s1", row({ id: "s1", number: "101", name: "Open", song: "Vamp" }));
+    d.tables.persons.set("p1", row({ id: "p1", name: "Casey", email: "c@x.y" }));
+    d.joins.cueAssignees.set("q1", ["p1"]);
+    define(
+      d,
+      field("cues", "gain", "number"),
+      field("cues", "secret", "text", { sensitive: true }, "Secret"),
+      field("cues", "tell", "formula", { formula: "{Secret}" }),
+      field("notes", "who", "link", { target: "cues", multiple: false }, "Main cue"),
+      field("notes", "cue_scenes", "lookup", { link: "cues", field: "scene" }, "Cue scenes"),
+      field("notes", "single", "formula", { formula: "{Main cue}.gain" }),
+      field("notes", "text", "formula", { formula: '{Main cue}.Status & "!"' }),
+      field("notes", "deep", "formula", { formula: "{Main cue}.Scene.Song" }),
+      field("notes", "many", "formula", { formula: "{Main cue}.Assignees.Email" }),
+      field("notes", "count", "formula", { formula: "COUNT({Main cue}.Content)" }),
+      field("notes", "via", "formula", { formula: "LOOKUP({Cue scenes}.Song)" }),
+      field("notes", "name", "formula", { formula: "{Main cue}.Name" }),
+      field("notes", "nope", "formula", { formula: "{Main cue}.Nope" }),
+      field("notes", "leak", "formula", { formula: "{Main cue}.Secret" }),
+      field("notes", "leak2", "formula", { formula: '{Main cue}.tell & ""' }),
+      field("notes", "leak3", "formula", { formula: "LEN({Main cue}.{custom.secret})" }),
+    );
+    const n1 = d.tables.notes.get("n1") as never as Record<string, unknown>;
+    d.tables.notes.set("n1", { ...n1, custom: { who: ["q1"] } } as never);
+    setCustom(d, "q1", { secret: "pw", gain: 3 as never });
+    // The Notes tab's lookup column over the cues needs its base columns: recordColumns has them.
+    const get = (key: string) =>
+      recordColumns(d, "notes")
+        .get(`custom.${key}`)
+        ?.getValue(d.tables.notes.get("n1") as never);
+    expect(get("single")).toBe(3);
+    expect(get("text")).toBe("Ready!");
+    expect(get("deep")).toBe("Vamp");
+    expect(get("many")).toEqual(["c@x.y"]);
+    expect(get("count")).toBe(2);
+    expect(get("via")).toBe("Vamp");
+    expect(get("name")).toBe("Cue 1");
+    expect(get("nope")).toMatchObject({ code: "#NAME" });
+    for (const k of ["leak", "leak2", "leak3"]) expect(get(k)).toMatchObject({ code: "#HIDDEN" });
+
+    // The linked cue changes (a new state, as the store makes): so does the formula.
+    const next = { ...d, tables: { ...d.tables, cues: new Map(d.tables.cues) } };
+    setCustom(next, "q1", { gain: 4 as never });
+    expect(noteValue(next, "single").value).toBe(4);
+  });
+
+  it("a region reads its parent; formulas chain up the parents, cycles are #ERROR", () => {
+    const d = show();
+    const surface = (id: string, parent_id: string | null, width: number, custom = {}) =>
+      d.tables.surfaces.set(
+        id,
+        row({ id, name: id, parent_id, width, height: 2, pixel_width: 100, custom }),
+      );
+    surface("top", null, 8);
+    surface("mid", "top", 4);
+    surface("low", "mid", 2);
+    define(
+      d,
+      field("surfaces", "pw", "formula", { formula: "parent.width" }),
+      field("surfaces", "share", "formula", { formula: "{Width} / {Region of}.{Width}" }),
+      field("surfaces", "px", "formula", { formula: "parent.pixel_width" }),
+      field("surfaces", "grand", "formula", { formula: "parent.parent.width" }),
+      field("surfaces", "level", "formula", { formula: "IF(parent, parent.level + 1, 0)" }),
+      field("surfaces", "twin", "link", { target: "surfaces", multiple: false }),
+      field("surfaces", "ping", "formula", { formula: "twin.ping + 1" }),
+    );
+    const get = (key: string, id: string) =>
+      recordColumns(d, "surfaces")
+        .get(`custom.${key}`)
+        ?.getValue(d.tables.surfaces.get(id) as never);
+    expect(get("pw", "low")).toEqual({ value: 4, unit: "m" });
+    expect(get("pw", "top")).toBeNull();
+    expect(get("share", "mid")).toBe(0.5);
+    expect(get("px", "mid")).toBe(100);
+    expect(get("grand", "low")).toEqual({ value: 8, unit: "m" });
+    expect(get("grand", "mid")).toBeNull();
+    expect(get("level", "low")).toBe(2);
+
+    surface("a", null, 1, { twin: ["b"] });
+    surface("b", null, 1, { twin: ["a"] });
+    expect(get("ping", "a")).toMatchObject({ code: "#ERROR", error: /Circular/ });
+    // A very long chain is an error too, not a stack overflow.
+    for (let i = 0; i < 5000; i++) surface(`c${i}`, `c${i + 1}`, 1);
+    expect(get("level", "c0")).toMatchObject({ code: "#DEPTH" });
+    expect(get("level", "low")).toBe(2);
+  });
+
   it("missing fields are #NAME, cycles #ERROR (never a hang), sensitive fields #HIDDEN", () => {
     const d = show();
     define(

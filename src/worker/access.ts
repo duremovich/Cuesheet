@@ -28,6 +28,7 @@ export {
   isTeamEditor,
   isTeamManager,
   type ManagedMember,
+  outranks,
   showRoleFromTeamRole,
 } from "../shared/roles";
 

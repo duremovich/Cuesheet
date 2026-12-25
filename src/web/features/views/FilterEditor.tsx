@@ -196,16 +196,7 @@ export function FilterEditor<V>({
       );
     } else if (kind === "number") {
       editor = (
-        <input
-          type="number"
-          className={styles.input}
-          aria-label={`${label} value`}
-          value={typeof filter.value === "number" ? String(filter.value) : ""}
-          onChange={(e) => {
-            const n = Number.parseFloat(e.target.value);
-            setValue(Number.isFinite(n) ? n : undefined);
-          }}
-        />
+        <NumberValue label={`${label} value`} value={filter.value} onChange={(v) => setValue(v)} />
       );
     } else {
       editor = (
@@ -273,6 +264,34 @@ export function FilterEditor<V>({
         ×
       </button>
     </div>
+  );
+}
+
+/** A number filter value. What you type stays as typed ("1.0" on the way to "1.05"). */
+function NumberValue({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: unknown;
+  onChange: (v: number | undefined) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      type="number"
+      step="any"
+      className={styles.input}
+      aria-label={label}
+      value={draft ?? (typeof value === "number" ? String(value) : "")}
+      onBlur={() => setDraft(null)}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        const n = Number.parseFloat(e.target.value);
+        onChange(Number.isFinite(n) ? n : undefined);
+      }}
+    />
   );
 }
 

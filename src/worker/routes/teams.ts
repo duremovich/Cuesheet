@@ -452,7 +452,7 @@ export const teamRoutes = new Hono<TeamEnv>()
     if (removed.length === 0) {
       return c.json({ error: "The team's members changed meanwhile; reload and try again" }, 409);
     }
-    await endInvites(c.var.db, { teamId: team.id }, userId);
+    await endInvites(c.var.db, { teamId: team.id }, userId, { removed: true });
     // Their tabs in the team's shows close, unless they're also direct members there; so
     // do their invites into the shows they can't open any more.
     await endInvitesWithoutAccess(c.var.db, { teamId: team.id, userId });

@@ -3,7 +3,9 @@
 // admin's plain sign-up). Who may invite where follows decision 4 (src/worker/access.ts):
 // admins anyone anywhere; otherwise whoever may add people to that show or team, up to
 // their own role. `POST /invites` answers the same 200 whether or not the email has an
-// account (no account oracle; accepting one for an existing account is refused). The
+// account (no account oracle; the invite's own page tells whoever holds the link). An email
+// that has an account by the time the invite is opened accepts it signed in as that account
+// (`joinExisting`); an invite is only used up when it gives access. The
 // one-step "add people" routes (POST /shows/:id/people, /teams/:id/people) use the
 // helpers below and email the invite when email is configured (src/worker/email.ts).
 //
@@ -12,11 +14,11 @@
 // the token's hash, so a new token is a new row). An invite never outlives its inviter's
 // rights: reissuing it (as its inviter) and accepting it re-check that the inviter could
 // still make it (`inviterMayGrant`). Leaving or being removed from a show or team ends the
-// invites you made into it (and into the team's shows you can no longer open); a show
+// invites you made into it (removed: also those sent to you; and into the team's shows you can no longer open); a show
 // leaving a team ends those of whoever lost access; a show transfer ends the old owner's.
 // Non-admins may create 30 invites an hour, 100 a day (`inviteLimits`). Bad tokens are
 // rate-limited per IP (auth/rate-limit.ts).
-import { and, desc, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, inArray, isNull, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import type { Context } from "hono";
 import { Hono } from "hono";
@@ -36,13 +38,18 @@ import {
   canGrant,
   canInviteToShow,
   canInviteToTeam,
+  canManageShowMember,
+  canManageTeamMember,
   isTeamManager,
+  outranks,
+  refreshAccess,
   showAccess,
   teamRoleOf,
+  teamShowIds,
 } from "../access";
 import { randomToken, sha256Hex } from "../auth/bytes";
 import { serializeSessionCookie } from "../auth/cookie";
-import { requireAuth } from "../auth/middleware";
+import { requireAuth, sessionOf } from "../auth/middleware";
 import { hashPassword } from "../auth/password";
 import { clientIp, inviteLimits, recordFailure, retryAfter, tooMany } from "../auth/rate-limit";
 import { cleanName, createSession, isPlausibleEmail, normalizeEmail } from "../auth/session";
@@ -55,6 +62,7 @@ const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Expired invites stay in the pending lists (to reissue) this long. */
 const LISTED_AFTER_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
 const BAD_INVITE = "This invite link is invalid or has been used";
+const HAS_ACCOUNT = "That email already has an account. Sign in to accept this invite.";
 
 const inv = schema.invites;
 
@@ -154,19 +162,26 @@ export async function emailInvite<E extends AppEnv>(
   );
 }
 
-/** End (revoke) the open invites `invitedBy` made into a show or a team. */
+/**
+ * End (revoke) the open invites `userId` made into a show or a team. `removed`: someone took
+ * them out of it, so the ones sent to them end too (they could rejoin with one).
+ */
 export async function endInvites(
   db: D1Db,
   target: { showId: string } | { teamId: string },
-  invitedBy: string,
+  userId: string,
+  opts: { removed?: boolean } = {},
 ): Promise<void> {
+  const made = eq(inv.invitedBy, userId);
+  const { users } = schema;
+  const theirs = db.select({ email: users.email }).from(users).where(eq(users.id, userId));
   await db
     .update(inv)
     .set({ revokedAt: Date.now() })
     .where(
       and(
         "showId" in target ? eq(inv.showId, target.showId) : eq(inv.teamId, target.teamId),
-        eq(inv.invitedBy, invitedBy),
+        opts.removed ? or(made, inArray(inv.email, theirs)) : made,
         eq(inv.kind, "signup"),
         isNull(inv.acceptedAt),
         isNull(inv.revokedAt),
@@ -381,6 +396,180 @@ export async function inviterMayGrant(
   return false;
 }
 
+async function accountOf(db: D1Db, email: string) {
+  const row = await db
+    .select({ id: schema.users.id, email: schema.users.email })
+    .from(schema.users)
+    .where(eq(schema.users.email, normalizeEmail(email)))
+    .get();
+  return row ?? null;
+}
+
+/** Where an invite leads and as what (null: a plain sign-up). Never `owner`. */
+function joinTarget(invite: InviteRow) {
+  if (invite.showId) {
+    const table = schema.memberships;
+    return { table, on: table.showId, id: invite.showId, role: invite.role ?? "editor" } as const;
+  }
+  if (!invite.teamId) return null;
+  const table = schema.teamMemberships;
+  const role: TeamRole =
+    invite.teamRole && invite.teamRole !== "owner" ? invite.teamRole : "editor";
+  return { table, on: table.teamId, id: invite.teamId, role } as const;
+}
+
+/**
+ * Statement adding `userId` to the invite's show or team, with the inviter as `invited_by`
+ * (so they manage the new member): only while the invite is open, and the show or team and
+ * the account exist. Run it in one batch with the claim, before it.
+ */
+function joinStatement(
+  db: D1Db,
+  invite: InviteRow,
+  target: NonNullable<ReturnType<typeof joinTarget>>,
+  userId: string,
+) {
+  const { users, shows, teams, memberships, teamMemberships } = schema;
+  const user = eq(users.id, userId);
+  const createdAt = sql<number>`${Date.now()}`;
+  // Every column, in the table's order (drizzle's insert … select needs both).
+  return target.table === memberships
+    ? db
+        .insert(memberships)
+        .select(
+          db
+            .select({
+              showId: shows.id,
+              userId: users.id,
+              role: sql<Role>`${target.role}`.as("role"),
+              createdAt: createdAt.as("created_at"),
+              invitedBy: inv.invitedBy,
+            })
+            .from(inv)
+            .innerJoin(shows, eq(shows.id, inv.showId))
+            .innerJoin(users, user)
+            .where(openInvite(invite.id)),
+        )
+        .onConflictDoNothing()
+    : db
+        .insert(teamMemberships)
+        .select(
+          db
+            .select({
+              teamId: teams.id,
+              userId: users.id,
+              role: sql<TeamRole>`${target.role}`.as("role"),
+              invitedBy: inv.invitedBy,
+              createdAt: createdAt.as("created_at"),
+            })
+            .from(inv)
+            .innerJoin(teams, eq(teams.id, inv.teamId))
+            .innerJoin(users, user)
+            .where(openInvite(invite.id)),
+        )
+        .onConflictDoNothing();
+}
+
+/**
+ * The signed-in owner of the invited email accepts: they join with the invite's role. Someone
+ * already there keeps a role at least as high; a lower one is raised only when the inviter
+ * may change this member today (as in the Members list), else 409. The membership and the
+ * claim are one batch, so the invite is used up exactly when it gives access.
+ */
+async function joinExisting(
+  c: Context<AppEnv>,
+  invite: InviteRow,
+  userId: string,
+): Promise<Response | null> {
+  const db = c.var.db;
+  const target = joinTarget(invite);
+  if (!target) return c.json({ error: "You already have an account" }, 409);
+  const { table } = target;
+  const mine = and(eq(target.on, target.id), eq(table.userId, userId));
+  const current = await db
+    .select({ role: table.role, invitedBy: table.invitedBy })
+    .from(table)
+    .where(mine)
+    .get();
+  const raise = !!current && outranks(target.role, current.role);
+  if (current && raise && !(await inviterMayManage(db, invite, current))) {
+    return c.json(
+      { error: "You're already a member. Ask someone who manages members to change your role." },
+      409,
+    );
+  }
+  const role = current && !raise ? current.role : target.role;
+  const open = exists(db.select({ id: inv.id }).from(inv).where(openInvite(invite.id)));
+  const join = !current
+    ? joinStatement(db, invite, target, userId)
+    : db
+        .update(table)
+        .set({ role })
+        .where(
+          and(
+            mine,
+            sql`${table.role} = ${current.role}`,
+            sql`${table.invitedBy} is ${current.invitedBy}`,
+            open,
+          ),
+        );
+  const [, claimed] = await db.batch([
+    join,
+    db
+      .update(inv)
+      .set({ acceptedAt: Date.now() })
+      .where(
+        and(
+          openInvite(invite.id),
+          exists(
+            db
+              .select({ userId: table.userId })
+              .from(table)
+              .where(and(mine, sql`${table.role} = ${role}`)),
+          ),
+        ),
+      )
+      .returning({ id: inv.id }),
+  ]);
+  // The show or team is gone, or the invite or the membership changed meanwhile.
+  if (claimed.length === 0) return c.json({ error: BAD_INVITE }, 404);
+  await refreshAccess(c.env, db, {
+    showIds: invite.showId ? [invite.showId] : await teamShowIds(db, target.id),
+    userIds: [userId],
+  });
+  return null;
+}
+
+/** May the invite's inviter change this member of its show or team now? Admins always. */
+async function inviterMayManage(
+  db: D1Db,
+  invite: InviteRow,
+  member: { role: Role | TeamRole; invitedBy: string | null },
+): Promise<boolean> {
+  const id = invite.invitedBy;
+  const users = schema.users;
+  const admin = await db
+    .select({ isAdmin: users.isAdmin })
+    .from(users)
+    .where(eq(users.id, id))
+    .get();
+  if (admin?.isAdmin) return member.role !== "owner";
+  if (invite.showId) {
+    const access = await showAccess(db, invite.showId, id);
+    if (!access?.role) return false;
+    const actor = { id, role: access.role, teamRole: access.teamRole };
+    return canManageShowMember(actor, access.show.invitePolicy, member);
+  }
+  if (!invite.teamId) return false;
+  const role = await teamRoleOf(db, invite.teamId, id);
+  const team = await db
+    .select({ policy: schema.teams.invitePolicy })
+    .from(schema.teams)
+    .where(eq(schema.teams.id, invite.teamId))
+    .get();
+  return !!role && !!team && canManageTeamMember({ id, role }, team.policy, member);
+}
+
 /**
  * End open invites into shows whose inviter can no longer open the show, in one UPDATE:
  * `{teamId, userId}` (they left or were removed from the team: their invites into its
@@ -578,8 +767,10 @@ export const inviteRoutes = new Hono<AppEnv>()
     }
     // Its inviter can't make it any more: dead, but not the visitor's fault (no failure).
     if (!(await inviterMayGrant(c.var.db, invite))) return c.json({ error: BAD_INVITE }, 404);
+    const account = await accountOf(c.var.db, invite.email);
     return c.json({
       email: invite.email,
+      ...(account ? { hasAccount: true } : {}),
       showName: invite.showName,
       role: invite.showName ? (invite.role as Role | null) : null,
       // Team fields only on team invites (show invites keep their old shape).
@@ -590,96 +781,87 @@ export const inviteRoutes = new Hono<AppEnv>()
   })
   .post("/invites/:token/accept", async (c) => {
     const body = await readJsonObject(c);
+    const now = Date.now();
+    const keys = [`invite:ip:${clientIp(c)}`];
+    const wait = await retryAfter(c.env.DB, keys, now);
+    if (wait > 0) return tooMany(c, wait);
+    const db = c.var.db;
+    const inviteId = await sha256Hex(c.req.param("token"));
+    const invite = await db.select().from(inv).where(openInvite(inviteId)).get();
+    if (!invite) {
+      await recordFailure(c.env.DB, keys, now);
+      return c.json({ error: BAD_INVITE }, 404);
+    }
+    // An invite whose inviter can no longer make it (demoted, removed, the invite policy
+    // switched to owner) is refused like a used one, but isn't counted as a bad token:
+    // the invitee did nothing wrong. It stays pending, so a manager can reissue it.
+    if (!(await inviterMayGrant(db, invite))) return c.json({ error: BAD_INVITE }, 404);
+
+    // The email has an account (made since, or all along): only that account, signed in,
+    // may accept. The link alone proves nothing about who holds it.
+    const account = await accountOf(db, invite.email);
+    if (account) {
+      const session = await sessionOf(c);
+      if (!session) return c.json({ error: HAS_ACCOUNT }, 409);
+      if (session.user.id !== account.id) {
+        return c.json(
+          { error: `This invite is for ${account.email}. Sign in with that account.` },
+          403,
+        );
+      }
+      const refused = await joinExisting(c, invite, account.id);
+      return refused ?? c.json({ user: session.user } satisfies MeResponse);
+    }
+
     const name = cleanName(body?.name);
     const password = str(body?.password);
     if (!name) return c.json({ error: "Enter your name" }, 400);
     if (password.length < MIN_PASSWORD_LENGTH) {
       return c.json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` }, 400);
     }
-    const now = Date.now();
-    const keys = [`invite:ip:${clientIp(c)}`];
-    const wait = await retryAfter(c.env.DB, keys, now);
-    if (wait > 0) return tooMany(c, wait);
-    const inviteId = await sha256Hex(c.req.param("token"));
-    // An invite whose inviter can no longer make it (demoted, removed, the invite policy
-    // switched to owner) is refused like a used one, but isn't counted as a bad token:
-    // the invitee did nothing wrong. It stays pending, so a manager can reissue it.
-    const pending = await c.var.db.select().from(inv).where(openInvite(inviteId)).get();
-    if (pending && !(await inviterMayGrant(c.var.db, pending))) {
-      return c.json({ error: BAD_INVITE }, 404);
-    }
+    const user = { id: crypto.randomUUID(), email: normalizeEmail(invite.email), name };
     const passwordHash = await hashPassword(password);
-
-    // Claim the invite atomically so a link can only be used once.
-    const [claimed] = await c.var.db
+    const users = schema.users;
+    const target = joinTarget(invite);
+    // The account, its membership and the claim in one batch, so a link works once and isn't
+    // used up when someone else just took the email. An admin's invite into a show or team
+    // gone since joins nothing.
+    const created = db
+      .insert(users)
+      .select(
+        db
+          .select({
+            id: sql<string>`${user.id}`.as("id"),
+            email: sql<string>`${user.email}`.as("email"),
+            name: sql<string>`${name}`.as("name"),
+            passwordHash: sql<string>`${passwordHash}`.as("password_hash"),
+            isAdmin: sql<boolean>`0`.as("is_admin"),
+            createdAt: sql<number>`${now}`.as("created_at"),
+            lastActiveAt: sql<null>`null`.as("last_active_at"),
+          })
+          .from(inv)
+          .where(openInvite(inviteId)),
+      )
+      .onConflictDoNothing();
+    const claim = db
       .update(inv)
       .set({ acceptedAt: now })
-      .where(openInvite(inviteId))
-      .returning({
-        email: inv.email,
-        invitedBy: inv.invitedBy,
-        showId: inv.showId,
-        role: inv.role,
-        teamId: inv.teamId,
-        teamRole: inv.teamRole,
-      });
-    if (!claimed) {
-      await recordFailure(c.env.DB, keys, now);
+      .where(
+        and(
+          openInvite(inviteId),
+          exists(db.select({ id: users.id }).from(users).where(eq(users.id, user.id))),
+        ),
+      )
+      .returning({ id: inv.id });
+    const claimed = target
+      ? (await db.batch([created, joinStatement(db, invite, target, user.id), claim]))[2]
+      : (await db.batch([created, claim]))[1];
+    if (claimed.length === 0) {
+      if (await accountOf(db, invite.email)) return c.json({ error: HAS_ACCOUNT }, 409);
       return c.json({ error: BAD_INVITE }, 404);
     }
 
-    const user = {
-      id: crypto.randomUUID(),
-      email: normalizeEmail(claimed.email),
-      name,
-      passwordHash,
-      isAdmin: false,
-    };
-    const inserted = await c.var.db
-      .insert(schema.users)
-      .values(user)
-      .onConflictDoNothing()
-      .returning({ id: schema.users.id });
-    if (inserted.length === 0) return c.json({ error: "That email already has an account" }, 409);
-    // Joins with the invite's inviter as `invited_by` (so they manage the new member). An
-    // admin's invite into a show or team gone since joins nothing.
-    if (claimed.showId) {
-      const show = await c.var.db
-        .select({ id: schema.shows.id })
-        .from(schema.shows)
-        .where(eq(schema.shows.id, claimed.showId))
-        .get();
-      if (show) {
-        await c.var.db
-          .insert(schema.memberships)
-          .values({
-            showId: show.id,
-            userId: user.id,
-            role: claimed.role ?? "editor",
-            invitedBy: claimed.invitedBy,
-          })
-          .onConflictDoNothing();
-      }
-    } else if (claimed.teamId) {
-      const team = await c.var.db
-        .select({ id: schema.teams.id })
-        .from(schema.teams)
-        .where(eq(schema.teams.id, claimed.teamId))
-        .get();
-      if (team) {
-        // Never a second owner (invites can't grant it; belt and braces).
-        const role = claimed.teamRole && claimed.teamRole !== "owner" ? claimed.teamRole : "editor";
-        await c.var.db
-          .insert(schema.teamMemberships)
-          .values({ teamId: team.id, userId: user.id, role, invitedBy: claimed.invitedBy })
-          .onConflictDoNothing();
-      }
-    }
-
-    const token = await createSession(c.var.db, user.id);
+    const token = await createSession(db, user.id);
     c.header("Set-Cookie", serializeSessionCookie(token, { secure: isHttps(c) }));
-    return c.json(
-      { user: { id: user.id, email: user.email, name, isAdmin: false } } satisfies MeResponse,
-      201,
-    );
+    return c.json({ user: { ...user, isAdmin: false } } satisfies MeResponse, 201);
   });

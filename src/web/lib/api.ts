@@ -133,8 +133,8 @@ export const api = {
     request<CreateInviteResponse>("POST", "/invites", body),
   getInvite: (token: string) =>
     request<InviteInfoResponse>("GET", `/invites/${encodeURIComponent(token)}`),
-  acceptInvite: (token: string, body: AcceptInviteRequest) =>
-    request<MeResponse>("POST", `/invites/${encodeURIComponent(token)}/accept`, body),
+  acceptInvite: (token: string, body?: AcceptInviteRequest) =>
+    request<MeResponse>("POST", `/invites/${encodeURIComponent(token)}/accept`, body ?? {}),
 
   // Show data (M1). Most callers go through the show store (lib/show-store.ts).
   snapshot: (id: string) => request<SnapshotResponse>("GET", showPath(id, "/snapshot")),

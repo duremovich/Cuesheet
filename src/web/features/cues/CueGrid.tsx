@@ -463,6 +463,8 @@ export function CueGrid() {
         columns={vc.columns}
         rows={shownRows}
         groups={shownGroups}
+        sort={sort}
+        sortColumns={vc.sortColumns}
         colorRules={vc.colorRules}
         rowId={(v) => v.id}
         viewId={vc.viewId}

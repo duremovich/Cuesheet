@@ -141,7 +141,10 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   the DO answers via `setWebSocketAutoResponse` without waking from hibernation. The client
   (`useShowSocket`) retries network drops with backoff but stops with status
   `unauthorized` when the upgrade was refused (it probes `GET /api/shows/:id` to tell the two
-  apart, since browsers hide the upgrade's HTTP status).
+  apart, since browsers hide the upgrade's HTTP status). A ping with no message of any kind
+  after it for 15 s (`PONG_TIMEOUT_MS`) means a dead connection: it's let go at once (its close
+  event can take minutes) and replaced; a check that itself ran late (sleep, a hidden tab's
+  throttled timers) pings once more first.
 - **Client API errors.** `src/web/lib/api.ts` throws `ApiError`, and `UnauthorizedError` for
   401. Signed-in pages pass caught errors to `useApiErrorHandler()` (`lib/auth.tsx`): a 401
   signs the client out, so `RequireAuth` redirects to `/login?next=<current path>`. Post-login
@@ -174,7 +177,11 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   its scene (cues/content), then the end of the table (`effectivePlacement` in
   `shared/order.ts`, used by client and server); resolved creates carry the `placement`
   actually used. Concurrent inserts after the same row: both kept; the one applied second
-  lands directly after the anchor, before the first. Field names on the wire are the snake_case storage names; row types are in
+  lands directly after the anchor, before the first. **No whole-table reads per op**: neighbours
+  come from an `OrderIndex` (`shared/order.ts`; SQL indexes in the DO, binary search in the
+  client), and who links to a deleted record from an index built once per batch
+  (`rowsLinking` in the engine; `draft`'s `Holders` in `show-state.ts`, the batch's one
+  working copy). Field names on the wire are the snake_case storage names; row types are in
   `src/shared/tables.ts`. `GET /snapshot` returns everything (ordered tables sorted by
   `order_key`, then `id`); `GET /history?table=&id=&limit=` returns changes newest first
   with `userName`. Order keys are compared as plain strings (byte order), never
@@ -192,7 +199,8 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   `ApiError` with `opIndex`). Untouched rows keep object identity across updates,
   and a snapshot refetch (version gap, reconnect, import) is structurally shared
   (`fromSnapshot(snap, prev)`: deep-equal rows, unchanged tables, order lists and join
-  lists keep their identity), so only changed rows re-render. `show-selectors.ts`:
+  lists keep their identity), so only changed rows re-render. A refetch
+  that fails is retried (1 s … 30 s) until one works, except on 401/403/404. `show-selectors.ts`:
   `groupByScene` (Unassigned first; the `UNASSIGNED` sentinel group id ↔ `scene_id = null`
   via `sceneIdForGroup`), `reverseJoin`, and `ViewCache` (one derived view object per row,
   rebuilt only when its dependency list changes).
@@ -251,7 +259,7 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   in the team"; a role change applies only to the row as it was checked (role and
   `invited_by` pinned in the WHERE), 409 when it changed meanwhile; a removal pins the
   same. Removing
-  someone ends their open invites into the show; someone who still has team access is
+  someone ends their open invites into the show, and those sent to them; someone who still has team access is
   notified of their team role instead of disconnected (`refreshAccess`). `POST
   .../transfer {userId}` or `{email}` (owner, direct members only:
   that member becomes the owner, you an editor, so an agent account that created a show can
@@ -286,7 +294,9 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   details ("via <team>" rows link to the team instead of offering controls), "Make owner"
   (an in-row `alertdialog`, no native confirm), Add people and the pending invites
   (`features/teams/`, shared with the team page), who may add people (owner) and "Leave
-  this show". Controls render only where the API would allow them (`src/shared/roles.ts`). Presence counts read-only sockets
+  this show". Controls render only where the API would allow them (`src/shared/roles.ts`). The
+  workspace loads the member list again when Show settings opens, someone it can't name comes
+  online or the connection returns, and keeps the old one when that fails. Presence counts read-only sockets
   (viewers and share links: `readOnly` in `hello`/`presence`, an eye in the indicator;
   the Worker passes the role in `X-Cuesheet-Role`, `notifyRole` updates it). Removal calls
   `ShowDO.disconnectUser(userId)`, which sends `{type:"revoked"}` to that user's sockets
@@ -298,7 +308,8 @@ Before finishing any task: `pnpm check && pnpm e2e`.
 - **Airtable import** (`POST /api/shows/:id/import/airtable`, multipart CSV files; editors
   and owners; 4 MB max). A show that already has rows in any core or custom table gets 409
   `{error:"Show already has data"}` unless the request has `?append=1` (the UI asks for
-  confirmation first; appended rows are added, not merged). Files are recognised by
+  confirmation first, and again if data arrives while the preview is open; appended rows are
+  added, not merged). Files are recognised by
   Airtable's `<Table>-<View>.csv` name or by their
   headers; the five core tables and Surfaces are imported, every other CSV becomes a
   custom table (M5a; see "Custom fields and custom tables" for types, the preview and
@@ -495,7 +506,9 @@ views" below).
   `{type:"role", role}` to that user's sockets; the store keeps it in `state.role` and the
   workspace uses it over the role the show was opened with, so editability flips live.
 - **URL state**: the active row is `?<param>=<id>` (`cue`, `scene`, `content`,
-  `surface`, `note`, `person`; `tabs.ts`), written with `replace`. On load, or on a navigation carrying router
+  `surface`, `note`, `person`; `tabs.ts`), written with `replace` (`lib/urlWrites.ts` tells
+  our own writes, which the router may apply late, from a link or back/forward: never compare
+  with only the last one written, or quick ↓↓ jumps back; tech mode uses it too). On load, or on a navigation carrying router
   state `{ focus: id }` (⌘K), the tab calls `grid.focusRow(id)` once the row exists
   (`features/shared/useTableChrome.ts`); the open view is `?view=<id>`. Coming back to a
   tab (no row in the URL) restores where you were instead: see "Scroll memory". Per-browser prefs
@@ -544,7 +557,7 @@ views" below).
   if someone else deletes the note meanwhile, a toast says the edit was discarded and
   focus goes to `NoteFocusContext`, the tech compose box), × deletes at once with an
   "Undo" toast for 8 s (`noteRestoreOps`: recreate with the same id, fields and links,
-  plus `attachmentRestoreOps` for its photos, whose files the server still keeps). A note's session defaults to the show's current session and is editable per
+  plus `attachmentRestoreOps` for its photos, whose files the server still keeps). A note's session defaults to the show's current session (added in the box or in the Notes grid) and is editable per
   note (the Session column / the note's Fields tab). Editability is `canEditNote` (editors: all notes; commenters: their own;
   viewers: none), mirroring the server; viewers get no compose box.
 - **Compose grammar** (`parseNoteText` in `features/notes/compose.ts`): Enter saves,
@@ -562,7 +575,8 @@ views" below).
   ⌥1–5 (read from `KeyboardEvent.code`) or the P select sets priority. Saving waits for
   the server: the box (text, types, priority, assignees) clears and "Saved to …" shows
   only once `store.mutate` resolves; on failure everything stays and the error shows
-  under the box. Images (any allowed file) pasted or dropped into the box wait as chips
+  under the box. The answer may just have got lost, so the same note sent again keeps its id,
+  and "already exists" for it counts as saved (`noteAlreadySaved`). Images (any allowed file) pasted or dropped into the box wait as chips
   under it (a file of a type the server refuses, e.g. HEIC, or an empty one is refused
   there with the reason under the box) and are uploaded to the note once it's saved; a
   note may be just photos (its body is then null) (`NoteComposeHandle.addFiles` for
@@ -848,10 +862,11 @@ position is kept outside React.
   so a restore can't point a row at another object, record or size), checks the role
   against the original record (a commenter can only restore files on their own notes),
   and removes it from the list. The alarm (`ShowDO.alarm` → `purgeDeletedFiles(now)`,
-  `dueR2Deletes`) takes entries older than **24 h** (`R2_DELETE_DELAY_MS`) off the list
-  first (so a concurrent restore can no longer claim them), then deletes the file and its
-  thumbnail from R2, gives their bytes back to D1 `shows.storage_bytes` (only then), and
-  reschedules itself for the next one. So clients send deletes at once; Undo is offered for 8 s (the toast), and the
+  `dueR2Deletes`) first marks entries older than **24 h** (`R2_DELETE_DELAY_MS`) as being
+  purged (so a concurrent restore can no longer claim them), then deletes the file and its
+  thumbnail from R2, gives their bytes back to D1 `shows.storage_bytes` (only then), takes
+  them off the list and reschedules itself for the next one. If R2 or D1 fails they stay
+  marked and are retried after 10 min (`PURGE_RETRY_MS`). So clients send deletes at once; Undo is offered for 8 s (the toast), and the
   server would accept it for a day.
 - **Routes** (`routes/attachments.ts`, registered in `shows.ts` behind
   `requireMembership`): `POST /api/shows/:id/attachments/upload-url {table, recordId,
@@ -959,7 +974,8 @@ position is kept outside React.
   line (`parseError`); the row panel shows the reason under the field; the calculator
   under its input. Nothing is written. A `Column.parse(text) → {value} | {error}` overrides
   a column's parsing (the lens ratio column accepts `1.5` or `1.5:1`). Copying measurement
-  cells copies the precise edit text (`copyText`), so pasting loses nothing.
+  and number cells copies the precise edit text (`copyText`), so pasting loses nothing.
+  Commas in numbers only separate thousands (`ungroupNumber`: `1,200`); `1,5` is refused.
 - **Limits** (server `FieldSpec` `min`/`minExclusive`/`max`/`integer`, checked by the op
   engine, and the same on input): lengths 0–1000 m, pixel sizes whole 1–100,000, lens
   ratio above 0 up to 100.
@@ -1133,7 +1149,8 @@ position is kept outside React.
   roman); `chooseLabels` (`extract/labels.ts`) picks per page the candidate of the form the
   labels share (`labelShape`: "#", "r-#-#"…; the form on most pages, weighted by how often
   it increases page to page), and among several the one that fits between its neighbours'
-  labels (`compareLabels`, natural order); so WG's p. 34 header "11.1.26   34" (a revision
+  labels (`compareLabels`, natural order); a page's only candidate is no label when the pages
+  either side are plain numbers n and n + 2 and it isn't between them; so WG's p. 34 header "11.1.26   34" (a revision
   date with no "WG") labels as 34. A losing candidate on the label's baseline is dropped
   (header matter), others stay text ("3" as dialogue near the bottom). Margin lines
   repeated on half the pages (≥ 3 pages; digits → "#") are dropped as running headers, and
@@ -1148,7 +1165,8 @@ position is kept outside React.
   bracketed or ≥ 60% italic by font name; dialogue after a name (lyric when shouty or caps
   that look sung); caps that look sung elsewhere → lyric; else other); confidence = share
   of pages with text. **DOCX** (`docx.ts`, JSZip imported lazily + regex tokenizer, no
-  DOM): text boxes (`w:txbxContent`, nested, and `mc:Fallback` copies) are stripped first;
+  DOM): text boxes (`w:txbxContent`, nested, and `mc:Fallback` copies) and tracked deletions
+  (`w:del`, `w:moveFrom`) are stripped first;
   paragraph style names → kinds; Word's `lastRenderedPageBreak`s → pages (else hard page
   breaks, including one at the end of a paragraph; else 40 blocks a page with a warning,
   `FALLBACK_BLOCKS_PER_PAGE`). **TXT/MD** (`text.ts`): blank-line paragraphs, a
@@ -1393,7 +1411,8 @@ position is kept outside React.
   renders the tab's own component inside `PrintModeContext`; `TableGrid` and `CueGrid`
   build their saved view as usual (`useViewConfig`, which now also returns `viewId`) and
   return `<PrintTable>` instead of the grid: the view's visible columns
-  (`formatValue`), groups, filters, sorts and color rules (`rowColors`). Each group is its
+  (`formatValue`), groups, filters, live sort (`sortRows` within each group, like the grid and
+  the CSV export) and color rules (`rowColors`); counts leave out section dividers. Each group is its
   own table with the group title and column headers in `<thead>`, so they repeat on every
   printed page. Landscape by default (`@page { size }` from `PrintShell`'s
   `orientation`; a Sheet toggle, `?orient=portrait`); number-like columns (cue number,
@@ -1414,10 +1433,10 @@ position is kept outside React.
   person) and **Notes by cue** (`preset=by-cue`: cue headings in show order, a note under
   each of its cues, "No cue" last); `session` absent = all sessions (pure logic in
   `presets/notes.ts`). **Distribute notes** (by person): per assignee a `mailto:` (their
-  People email; subject "<show> notes – <session>"; the notes as text, capped at 1,500
-  characters; plus that person's own share link (`options: {session, person}`, enforced
+  People email; subject "<show> notes – <session>"; the notes as text, shortened
+  (and saying so) to keep the whole encoded link within 2,000 characters (`MAILTO_MAX`); plus that person's own share link (`options: {session, person}`, enforced
   by the server) when this browser knows one; editors create the missing ones there, one
-  per recipient) and "Print only theirs". Numbers (cue, P) never wrap (`data-num`). **Content list** (`content?preset=content`: small thumbnail, name, current
+  per recipient, each remembered as it's made so a retry makes only the rest) and "Print only theirs". Numbers (cue, P) never wrap (`data-num`). **Content list** (`content?preset=content`: small thumbnail, name, current
   version, status, scene, cues, surfaces; by scene) and **Surface sheet**
   (`surfaces?preset=surfaces`: a card per surface with its image, size in m and ft-in,
   pixels, PPI, aspect, regions). ⌘K: "Print notes by person/cue (<current session>)",
@@ -1488,7 +1507,7 @@ position is kept outside React.
   the snapshot/socket/file URLs work unchanged), with a viewer `Workspace` and
   `ShareContext` (`features/share/context.ts`): a `view` link is the tab's component in
   print mode (`PrintTable`) keeping the viewer's theme, with "Live", the theme toggle and a
-  read-only row expand (`share-open-row` → `share-row-details`); a `print` link is the
+  read-only row expand (`share-open-row` → `share-row-details`, live); a `print` link is the
   layout (light). No Back link, tabs, panels or presence names. The target's URL
   parameters (`view`, `layout`, `preset`, `session`, `person`) are put in the URL (the
   link's values win); the session/person pickers hide when the link fixes them. At
@@ -1561,8 +1580,12 @@ position is kept outside React.
   expiresAt}`: admins anyone anywhere (404 for a missing show/team); everyone else only
   where they may add people, up to their own role (403 otherwise, also for a show or team
   they can't see). It answers the same **200** whether or not the email has an account
-  (accepting one for an existing account is refused); the one-step `…/people` routes do
-  tell (see "Teams"). **An invite never outlives its inviter's rights**: `GET` and accept
+  (only the invite's own page tells whoever holds the link: `hasAccount`); the one-step
+  `…/people` routes do tell (see "Teams"). **Accepting with an existing account**
+  (`joinExisting`): only signed in as the invited email (signed out 409 "Sign in…", another
+  account 403); never lowers a role, raises one only if the inviter may manage that member
+  now (409 otherwise). **An invite is used up only when it gives access**: account /
+  membership and claim are one D1 batch. **An invite never outlives its inviter's rights**: `GET` and accept
   re-check that the inviter could still make it (`inviterMayGrant`: same target and role
   under today's roles and invite policy; admins always) and answer the same 404 "invalid
   or used" otherwise, without counting a bad-token failure (the invite stays pending; a
@@ -1579,7 +1602,8 @@ position is kept outside React.
   `canGrant` on their show role: never under an owner-only policy, since the reissue
   hands them the link); and the inviter only while `inviterMayGrant` holds (403 if you can see the target, else 404). A reissue keeps the
   inviter while they could still make it, else the reissuing manager becomes the inviter.
-  Leaving or being removed ends that person's open invites into the show/team, and (for a
+  Leaving or being removed ends that person's open invites into the show/team (a removal also
+  the ones sent to them, or they could rejoin; `endInvites(…, {removed})`), and (for a
   team) into the team's shows they can no longer open; a show moved out of (or between)
   teams ends the invites of whoever lost access (`endInvitesWithoutAccess`); transferring
   a show revokes the old owner's. (`endInvitesWithoutAccess` is one UPDATE … NOT EXISTS,
@@ -1695,7 +1719,8 @@ position is kept outside React.
   `.github/workflows/deploy.yml` does build → `d1 migrations apply --remote --env production
   --config wrangler.jsonc` → deploy after CI passes on `main`, and skips with a notice
   without the `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` secrets or with the placeholder
-  database id. `compatibility_date` is the newest the local test runtime supports.
+  database id, and for a re-run of a commit that isn't `main`'s newest any more. GitHub
+  Actions are pinned to commit SHAs, and CI builds the production bundle too. `compatibility_date` is the newest the local test runtime supports.
 - **Stale builds** (docs/deploy.md, "Old tabs after a deploy"): `assets.not_found_handling`
   is `"none"`; `serveAsset` does the SPA fallback (index.html for any GET/HEAD with no
   file) except under `/assets/`, where a missing file is a 404, so an old tab's removed
@@ -1803,7 +1828,7 @@ position is kept outside React.
   too). A value written while the field was sensitive **stays hidden** after the flag is
   removed: the engine checks the record/field's last logged write (`wasHidden`) and logs
   the next old value as `(hidden)`. Formulas never read them: a masked column resolves
-  to a `#HIDDEN` error value, and links expose only names (never a sensitive primary).
+  to a `#HIDDEN` error value, also through a link (a sensitive primary never names a row).
   Left out of ⌘K, view exports and "Export all" unless an owner ticks **Include
   sensitive fields**. The value itself is stored and synced (members can reveal it).
 - **Views** (`VIEW_FIELDS` is per table **plus** `custom.<key>` columns:
@@ -1823,7 +1848,8 @@ position is kept outside React.
   link/multilink columns searching the target; attachments reuse `attachmentColumn`;
   `customEditOps` turns a grid value into `{custom: {key: stored}}`), `useCustomColumns`
   (the tab's columns + custom ones; they rebuild when definitions change, and on any data
-  change when a field shows links or a formula). Tabs opt in with `TableGrid`'s `custom:
+  change when a field shows links or a formula; on a change of links (`joins`) when a
+  field is a lookup or a formula reading a link's field). Tabs opt in with `TableGrid`'s `custom:
   {fieldTable, rowOf, fallbackRecord?, editable?}` (Scenes, Content, Notes, People,
   Surfaces, Shots, custom tables); `CueGrid` calls the hook itself. The row panel shows
   them (attachment fields full width), ⌘K matches text custom fields (`searchShow`),
@@ -1831,9 +1857,13 @@ position is kept outside React.
 - **Formula fields** (`formula.ts`): evaluated per row with the shared engine over a
   record whose names are the table's columns (title or key, case-insensitive, `{PPI}`,
   `ppi`), custom fields (label or key) and a tab's `fallbackRecord` (Surfaces: the
-  storage fields `pixel_width`, `parent`…); links are record sets of names
-  (`{Venue}.Name`). Formulas may use other formulas; a cycle is an `#ERROR` value
-  ("Circular reference"); a sensitive field is `#HIDDEN`. Results are cached per row
+  storage fields `pixel_width`, `parent`…); links are record sets
+  whose fields are the linked table's record columns (`linkedRecord` in `lookup.ts`:
+  `parent.width`, `{Venue}.Address`, on through links `{Cue}.Scene.Song`; `.Name` is the
+  name the link shows). A single link's field is a value, a many-link's a list. Formulas
+  may use other formulas, a linked record's too; a cycle (same field, same row) is an
+  `#ERROR` value ("Circular reference"), over 100 formulas deep `#DEPTH`; a sensitive
+  field is `#HIDDEN`. Results are cached per row
   object; `resultType` (number / measurement / text) is inferred from the first rows.
   Errors show as values (red `#CODE`).
 - **Lookup fields** (decision 0009; data-model.md §Lookups). Options `{link, field}`:
@@ -1886,7 +1916,7 @@ position is kept outside React.
   request's `mapping` form field is an `ImportMapping`; keys stay unique against the
   show's fields. Cells are read with `csvValue` (the same parsers as the grid:
   multiselect comma-split, date, datetime, duration, timecode, measurement, pixel size);
-  unreadable cells are left empty and counted in one warning per column ("Gear: Length: 1
+  unreadable cells (and any value `checkCustomValue` would refuse) are left empty and counted in one warning per column ("Gear: Length: 1
   value couldn't be read as measurement; left empty"). **Custom rows count as data**
   (`ShowDO.hasData`): a second import without `?append=1` is a 409, as for core tables.
 
@@ -1937,7 +1967,7 @@ position is kept outside React.
   table through the op engine (`cloneOps`): the default unit, surfaces (regions' parents
   remapped), scenes + their surface links (unless `includeScenes: false`), custom tables
   (definitions only), custom fields (tables and link targets remapped), shared views
-  (record ids in configs remapped; filters on scenes that weren't copied are dropped; the
+  (record ids in configs remapped; filters on records that weren't copied are dropped; the
   seeded defaults of tables that get copies are deleted). **Scenes and surfaces keep
   their custom values**, minus link and attachment keys (their targets aren't copied).
   Never cues, notes, content, shots, attachments, the script or personal views. The D1
@@ -2002,7 +2032,8 @@ position is kept outside React.
   (creation stamps). **No native dialogs on the delete path**: a table that must always
   ask or say more uses `TableConfig.deleteConfirm(views) → {always?, message?}` (DataGrid
   `deleteConfirm`), shown in the grid's strip; Scenes: always, "Delete scene 101 Open? Its
-  4 cues move to Unassigned." (`sceneDeleteMessage`). e2e asserts no `dialog` fires.
+  4 cues move to Unassigned." (`sceneDeleteMessage`); Surfaces: always, naming regions left without a parent
+  (`surfaceDeleteMessage`). e2e asserts no `dialog` fires.
   **Batches**: bulk edits, the bar, deletes and `TableGrid`/`CueGrid` `send`
   go through `mutateInBatches` (`shared/ops.ts`): one atomic batch up to 1000 ops (the
   server's `MAX_OPS_PER_REQUEST`), else consecutive ≤ 1000-op batches (not atomic as a
@@ -2087,8 +2118,9 @@ such as the show title + presence moves to a second row; the user name hides).
 
 - Node 22, pnpm 10. Docker is not available.
 - Playwright uses the preinstalled Chromium: `PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers`,
-  `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`. `@playwright/test` is pinned to **1.56.1** because it
-  matches the installed `chromium-1194`; bump only together with the browser. Never run
+  `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`. `@playwright/test` is pinned to **1.56.1**
+  (`chromium-1194`, what CI installs). The sandbox may have a newer build (1243 in
+  2026-12): `playwright.config.ts` then runs `/opt/pw-browsers/chromium`. Never run
   `playwright install` here (CI does, in `.github/workflows/ci.yml`).
 - Outbound to `*.cloudflare.com` is blocked. `send_metrics: false` is set in
   `wrangler.jsonc` and CI sets `WRANGLER_SEND_METRICS=false`. The "Unable to fetch the

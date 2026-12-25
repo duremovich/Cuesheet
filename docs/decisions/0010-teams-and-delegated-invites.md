@@ -52,8 +52,13 @@ same people to every show by hand, and the owner was a bottleneck for every new 
   kept). Reissuing revokes the old row and inserts a new one with a new token and 7 days
   (the id is the token's hash, so a new token is a new row); the inviter stays the
   original one. Leaving or being removed from a show or team, and handing a show over,
-  end the invites that person made into it. Expired invites stay listed for 30 days so
+  end the invites that person made into it; a removal also ends the ones sent to them, so
+  they can't rejoin with one. Expired invites stay listed for 30 days so
   they can be reissued.
+- **An invite for an email that has an account by now** (say, invited to two shows before
+  signing up) is accepted signed in as that account, and only that one. It is used up only
+  when it gives access; it never lowers a role, and raises one only where its inviter could
+  do so in the Members list.
 - **Email through Resend, optional.** With the `RESEND_API_KEY` secret set, invites and
   "you were added" notices are emailed (`src/worker/email.ts`); without it nothing is sent
   and everything works by copying the link. Sending never fails the request: the response

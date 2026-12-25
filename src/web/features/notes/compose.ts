@@ -9,6 +9,7 @@
 import { newId } from "../../../shared/ids";
 import type { Op } from "../../../shared/ops";
 import type { NoteRow } from "../../../shared/tables";
+import { ApiError } from "../../lib/api";
 import type { ShowData } from "../../lib/show-state";
 import { cueNumberKey } from "../cues/cueNumbers";
 
@@ -267,6 +268,11 @@ export function noteCreateOps(note: NewNote, id: string = newId()): Op[] {
     ops.push({ op: "link", table: "notes", id, field: "assignees", targetId, position });
   });
   return ops;
+}
+
+/** Whether the server refused a create because it has this note already (an earlier try). */
+export function noteAlreadySaved(e: unknown, id: string): boolean {
+  return e instanceof ApiError && e.status === 400 && e.message === `notes ${id} already exists`;
 }
 
 /** A note's links, as `noteRestoreOps` puts them back. */

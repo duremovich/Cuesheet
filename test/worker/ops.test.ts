@@ -1,11 +1,13 @@
 // The op engine inside the ShowDO: ordering, validation, cascades, links, roles, history,
 // versions and broadcast.
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Role } from "../../src/shared/api";
 import { newId } from "../../src/shared/ids";
 import type { Op, SnapshotResponse } from "../../src/shared/ops";
-import type { MutationContext } from "../../src/worker/do/ops-engine";
+import { applyResolved, fromSnapshot, resolveLocal } from "../../src/web/lib/show-state";
+import { Batch, type MutationContext } from "../../src/worker/do/ops-engine";
 import type { MutateResult } from "../../src/worker/do/ShowDO";
 import { connectDO, isType } from "./helpers";
 
@@ -146,9 +148,12 @@ describe("ops: validation", () => {
     // Malformed ops.
     expect(await stub.mutate(ctx(), [{ op: "explode" }])).toMatchObject({ ok: false, opIndex: 0 });
     expect(await stub.mutate(ctx(), "nope")).toMatchObject({ ok: false });
+    // The note compose box relies on this exact answer (`noteAlreadySaved`).
     expect(await stub.mutate(ctx(), [cue(id)])).toMatchObject({
       ok: false,
-      error: /already exists/,
+      status: 400,
+      opIndex: 0,
+      error: `cues ${id} already exists`,
     });
   });
 
@@ -609,5 +614,96 @@ describe("ops: review hardening", () => {
 
     const order = (await snapshot(stub)).tables.cues.map((r) => r.number);
     expect(order).toEqual(["0", "1", "1.7", "2", "2.5", "10", "99"]);
+  });
+});
+
+describe("ops: large batches", () => {
+  const N = 600;
+  const cues = Array.from({ length: N }, () => newId());
+  const notes = Array.from({ length: N }, () => newId());
+  const scenes = [newId(), newId()];
+
+  async function bigShow() {
+    const stub = await freshShow();
+    const link = { table: "notes", key: "ref", label: "Ref", type: "link" };
+    ok(
+      await stub.mutate(ctx(), [
+        ...scenes.map((id): Op => ({ op: "create", table: "scenes", id, fields: {} })),
+        {
+          op: "create",
+          table: "custom_fields",
+          id: newId(),
+          fields: { ...link, options: { target: "cues" } },
+        },
+        ...cues.map((id, i) => cue(id, { scene_id: scenes[i % 2] })),
+        ...notes.map(
+          (id, i): Op => ({
+            op: "create",
+            table: "notes",
+            id,
+            fields: { custom: { ref: [cues[i] as string, cues[(i + 1) % N] as string] } },
+          }),
+        ),
+      ]),
+    );
+    return stub;
+  }
+
+  /** Creates beside others (some gone), moves, links rewritten, deletes. */
+  function batch(n: number): Op[] {
+    const ops: Op[] = [];
+    const at = (i: number) => cues[(i * 7) % N] as string;
+    let prev = at(0);
+    for (let i = 0; i < n; i++) {
+      const id = newId();
+      const scene_id = scenes[i % 2] as string;
+      if (i % 5 === 0) ops.push(cue(id, { scene_id }, { after: newId() }));
+      else if (i % 2) ops.push(cue(id, { scene_id }, { after: prev }));
+      else ops.push(cue(id, { scene_id }, { before: at(i + 1), after: at(i + 2) }));
+      ops.push({ op: "move", table: "cues", id: at(i + 3), after: id });
+      const note = notes[(i + 5) % N] as string;
+      ops.push({ op: "update", table: "notes", id: note, fields: { custom: { ref: [id, prev] } } });
+      if (i % 3 === 0) ops.push({ op: "delete", table: "cues", id });
+      else prev = id;
+      ops.push({ op: "delete", table: "cues", id: at(i) });
+      if (prev === at(i)) prev = at(i + 4);
+    }
+    return ops;
+  }
+
+  it("the client's optimistic result matches the server's", async () => {
+    const stub = await bigShow();
+    const before = fromSnapshot(await snapshot(stub));
+    const ops = batch(100);
+    const local = applyResolved(before, resolveLocal(before, ops, { userId: "u-editor", now: 1 }));
+    ok(await stub.mutate(ctx(), ops));
+    const server = fromSnapshot(await snapshot(stub));
+    expect(local.order).toEqual(server.order);
+    const plain = (m: ReadonlyMap<string, object>) =>
+      Object.fromEntries(
+        [...m].map(([id, r]) => [id, { ...r, created_at: 0, updated_at: 0, updated_by: "" }]),
+      );
+    expect(plain(local.tables.cues)).toEqual(plain(server.tables.cues));
+    expect(plain(local.tables.notes)).toEqual(plain(server.tables.notes));
+  });
+
+  it("each op reads a few rows, not the whole table", async () => {
+    const stub = await bigShow();
+    const ops = batch(100);
+    const read = await runInDurableObject(stub, (_i, state) => {
+      const sql = state.storage.sql;
+      const cursors: { rowsRead: number }[] = [];
+      const counting = {
+        exec: (...args: Parameters<typeof sql.exec>) => {
+          const c = sql.exec(...args);
+          cursors.push(c);
+          return c;
+        },
+      } as unknown as SqlStorage;
+      state.storage.transactionSync(() => new Batch(counting, ctx()).run(ops));
+      return cursors.reduce((n, c) => n + c.rowsRead, 0);
+    });
+    // The linked rows are looked up once (N notes); before, every op read all of them.
+    expect(read / ops.length).toBeLessThan(60);
   });
 });

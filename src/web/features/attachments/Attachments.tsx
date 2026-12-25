@@ -96,11 +96,11 @@ export function Thumb({
 }) {
   // The thumbnail when the Worker has (or can make) one; else the original.
   const original = attachmentUrl(showId, file.id);
-  const [src, setSrc] = useState(() =>
-    hasThumbnail(file) ? thumbnailUrl(showId, file.id) : original,
-  );
-  const [failed, setFailed] = useState(false);
-  if (!isImage(file) || failed) {
+  // What failed to load, for this file only (the same card may show another one later).
+  const [broken, setBroken] = useState<{ id: string; what: "thumb" | "original" } | null>(null);
+  const failed = broken?.id === file.id ? broken.what : null;
+  const src = !failed && hasThumbnail(file) ? thumbnailUrl(showId, file.id) : original;
+  if (!isImage(file) || failed === "original") {
     return (
       <span className={styles.thumb} data-size={size} title={file.filename}>
         {size === "fill" ? file.filename : fileLabel(file).slice(0, 4)}
@@ -116,8 +116,7 @@ export function Thumb({
         draggable={false}
         onError={() => {
           // No thumbnail after all: the original, else a label.
-          if (src !== original) setSrc(original);
-          else setFailed(true);
+          setBroken({ id: file.id, what: src === original ? "original" : "thumb" });
         }}
       />
     </span>

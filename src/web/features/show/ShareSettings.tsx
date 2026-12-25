@@ -59,6 +59,7 @@ export function SharingSection() {
   const currentSession = useShowStore((s) => s.show?.currentSession ?? null);
   const [links, setLinks] = useState<ShareLinkDTO[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<{ id: string; url: string } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [known, setKnown] = useState(() => rememberedLinks(ws.showId));
@@ -101,12 +102,13 @@ export function SharingSection() {
 
   const onCreate = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!target) return;
+    if (!target || creating) return;
     const form = new FormData(e.currentTarget);
     const expiry = String(form.get("expiry") ?? "");
     const session = String(form.get("session") ?? "").trim();
     setError(null);
     setCreated(null);
+    setCreating(true);
     try {
       const made = await api.createShareLink(ws.showId, {
         kind: target.preset ? "print" : form.get("print") === "on" ? "print" : "view",
@@ -123,6 +125,8 @@ export function SharingSection() {
       load();
     } catch (err) {
       setError(handleError(err));
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -243,7 +247,10 @@ export function SharingSection() {
             <input name="label" placeholder="e.g. For the SM" aria-label="Label" maxLength={200} />
           </label>
         </div>
-        <button type="submit">Create link</button>
+        {/* Not `disabled`: that drops the focus, and Escape then no longer closes the panel. */}
+        <button type="submit" aria-disabled={creating}>
+          Create link
+        </button>
       </form>
       {created && (
         <div className={styles.created} data-testid="share-new-link">

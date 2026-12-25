@@ -129,12 +129,14 @@ export function NotesGrid() {
         ? {
             createOps: (id, pos) => {
               const status = statusFromGroupId(pos.groupId);
+              // Like the compose box: a new note belongs to the show's current session.
+              const session = store.getState().show?.currentSession ?? null;
               return [
                 {
                   op: "create",
                   table: "notes",
                   id,
-                  fields: status === undefined ? { status: "Open" } : { status },
+                  fields: { status: status === undefined ? "Open" : status, session },
                 },
               ];
             },

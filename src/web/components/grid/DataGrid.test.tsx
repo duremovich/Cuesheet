@@ -291,6 +291,14 @@ describe("DataGrid editing", () => {
     expect(cell("r1", "name").textContent).toBe("a");
   });
 
+  it("a character typed on a checkbox doesn't toggle it", () => {
+    const s = spies();
+    render(<Harness initial={THREE} s={s} />);
+    pointerDown(cell("r3", "done"));
+    press("x");
+    expect(s.onEdit).not.toHaveBeenCalled();
+  });
+
   it("toggles checkboxes with Enter", () => {
     const s = spies();
     render(<Harness initial={THREE} s={s} />);
@@ -781,6 +789,27 @@ describe("DataGrid pickers", () => {
     expect(s.onEdit).toHaveBeenCalledWith("r1", "kind", "b");
     expect(document.querySelector('[data-testid="record-picker"]')).toBeNull();
     expect(cell("r1", "kind").textContent).toBe("Beta");
+  });
+
+  it("only a mouse that moves takes the highlight", async () => {
+    render(<Harness initial={THREE} s={spies()} />);
+    pointerDown(cell("r1", "kind"));
+    press("Enter");
+    await wait(20);
+    const option = (i: number) => document.querySelectorAll('[role="option"]')[i] as HTMLElement;
+    const highlighted = () => document.querySelector("[data-highlighted]")?.textContent;
+    const first = option(0).textContent;
+    const pointer = (type: string, movementX: number) => {
+      const e = new MouseEvent(type, { bubbles: true });
+      Object.defineProperties(e, { movementX: { value: movementX }, movementY: { value: 0 } });
+      act(() => void option(1).dispatchEvent(e));
+    };
+    // The list opened under a still mouse.
+    pointer("pointerover", 0);
+    pointer("pointermove", 0);
+    expect(highlighted()).toBe(first);
+    pointer("pointermove", 3);
+    expect(highlighted()).toBe(option(1).textContent);
   });
 
   it("link: offers Create when nothing matches and links the created record", async () => {

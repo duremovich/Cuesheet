@@ -49,6 +49,7 @@ describe("type guessing (CSV import)", () => {
   it("CSV cells as values", () => {
     expect(csvValue("checkbox", "checked")).toBe(true);
     expect(csvValue("number", "1,250.5")).toBe(1250.5);
+    expect(csvValue("number", "1,5")).toBeNull();
     expect(csvValue("date", "9/3/2026")).toBe("2026-09-03");
     expect(csvValue("url", "www.x.com")).toBe("https://www.x.com");
     expect(csvValue("text", "  ")).toBeNull();

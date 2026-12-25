@@ -15,8 +15,13 @@
 // list. Values are deduplicated and in link order. A misconfigured lookup (its link or
 // field gone) is a #NAME value, a cycle (lookups and formulas reading each other) #ERROR,
 // a sensitive field #HIDDEN: the same error values formulas use.
-import { customTableId } from "../../../shared/custom-fields";
-import { type FormulaError, isFormulaError, type Value } from "../../../shared/formula";
+import { customColumnKey, customTableId } from "../../../shared/custom-fields";
+import {
+  type FormulaError,
+  type FormulaRecord,
+  isFormulaError,
+  type Value,
+} from "../../../shared/formula";
 import { type LookupResolution, linkTargetOf, resolveLookup } from "../../../shared/lookup";
 import type { AnyRow, CustomFieldRow, CustomValues, TableName } from "../../../shared/tables";
 import { coreViewFields } from "../../../shared/views";
@@ -34,7 +39,7 @@ import {
   surfaceRecord,
 } from "../surfaces/formulas";
 import { customColumns } from "./columns";
-import { columnValue } from "./formula";
+import { columnValue, hidden as hiddenInFormula, nameIndex, norm } from "./formula";
 import { fieldsFor, recordTableOf, targetLabel } from "./model";
 
 /** A raw row of any table, as record columns read it. */
@@ -318,6 +323,44 @@ export function recordColumns(data: ShowData, fieldTable: string): Map<string, C
 /** How a lookup field resolves against the show's current fields. */
 export function resolveLookupField(data: ShowData, f: CustomFieldRow): LookupResolution {
   return resolveLookup(f, (t) => fieldsFor(data.tables.custom_fields, t), coreViewFields);
+}
+
+/** The table a link column's items are in: a link's, or what a lookup of links ends at. */
+function columnTarget(data: ShowData, fieldTable: string, column: string): string | null {
+  const fields = fieldsFor(data.tables.custom_fields, fieldTable);
+  const f = fields.find((x) => x.type === "lookup" && customColumnKey(x.key) === column);
+  if (!f) return linkTargetOf(fieldTable, column, (t) => fieldsFor(data.tables.custom_fields, t));
+  const r = resolveLookupField(data, f);
+  return r.ok && r.kind === "link" ? columnTarget(data, r.target, r.field) : null;
+}
+
+/**
+ * The record behind `item` of link column `column`, for formulas: its table's record columns
+ * by title or key, like the row's own (a surface's storage fields too). `Name` is the name
+ * the link shows, unless the table has a custom field called that.
+ */
+export function linkedRecord(
+  data: ShowData,
+  fieldTable: string,
+  column: string,
+  item: PickerItem,
+): FormulaRecord | null {
+  const target = columnTarget(data, fieldTable, column);
+  const row = target ? recordOf(data, target, item.id) : null;
+  if (!target || !row) return null;
+  return {
+    label: item.label,
+    get(name) {
+      const col = nameIndex(recordColumns(data, target)).get(norm(name));
+      if (norm(name) === "name" && !col?.key.startsWith("custom.")) return item.label;
+      if (!col) {
+        const s = target === "surfaces" ? data.tables.surfaces.get(row.id) : undefined;
+        return s && surfaceRecord(data, s).get(name);
+      }
+      if (col.masked) return hiddenInFormula;
+      return columnValue(col, col.getValue(row), (it) => linkedRecord(data, target, col.key, it));
+    },
+  };
 }
 
 /** The link columns of a field table a lookup can go through (for the Fields manager). */

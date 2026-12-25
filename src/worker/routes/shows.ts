@@ -918,7 +918,7 @@ export const showRoutes = new Hono<ShowEnv>()
     if (removed.length === 0) {
       return c.json({ error: "The show's members changed meanwhile; reload and try again" }, 409);
     }
-    await endInvites(c.var.db, { showId: c.var.show.id }, userId);
+    await endInvites(c.var.db, { showId: c.var.show.id }, userId, { removed: true });
     // Still in the show's team: they keep that role (notified); otherwise disconnected.
     await refreshAccess(c.env, c.var.db, { showIds: [c.var.show.id], userIds: [userId] });
     return c.json({ ok: true });

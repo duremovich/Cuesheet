@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { checkAttachmentType } from "../../../shared/attachments";
+import { newId } from "../../../shared/ids";
 import type { FieldOption } from "../../../shared/tables";
 import { Chip, type PickerItem, RecordPicker } from "../../components/grid";
 import { optionColor } from "../../components/grid/Chip";
@@ -28,6 +29,7 @@ import {
   cycleType,
   type NotesSubject,
   type NoteTarget,
+  noteAlreadySaved,
   noteCreateOps,
   parseNoteText,
   resolveLinks,
@@ -136,6 +138,11 @@ export const NoteCompose = forwardRef<NoteComposeHandle, NoteComposeProps>(funct
     }
   }, []);
   const savingRef = useRef(false);
+  /**
+   * The last save that failed: the server may have it all the same (its answer got lost), so
+   * the same note sent again keeps its id and can't be saved twice.
+   */
+  const failed = useRef<{ note: string; id: string } | null>(null);
   /** Caret position where `@` opened the person picker (Escape puts the `@` back there). */
   const mentionAt = useRef(0);
   /** Tech mode: Escape "releases" Tab so it moves focus normally until the box is left. */
@@ -210,25 +217,33 @@ export const NoteCompose = forwardRef<NoteComposeHandle, NoteComposeProps>(funct
     });
     if (!p.body && files.length === 0) return;
     const links = resolveLinks(data, p.target, subjectLinks(data, subject));
-    const ops = noteCreateOps({
+    const note = {
       body: p.body || null,
       types: activeTypes,
       priority,
       session: data.show?.currentSession ?? null,
       links,
       assigneeIds: [...assignees.map((a) => a.id), ...p.assigneeIds],
-    });
-    const id = ops[0]?.id as string;
+    };
+    const noteKey = JSON.stringify(note);
+    const retriedId = failed.current?.note === noteKey ? failed.current.id : null;
+    const id = retriedId ?? newId();
     const where = describe(p.target);
     savingRef.current = true;
     setSaving(true);
     setError(null);
     setFlash(null);
     try {
-      await store.mutate(ops);
+      // It may have arrived over the socket since.
+      if (!retriedId || !data.tables.notes.has(id)) await store.mutate(noteCreateOps(note, id));
+      failed.current = null;
     } catch (e) {
-      setError(`Couldn't save the note: ${e instanceof Error ? e.message : String(e)}`);
-      return;
+      if (!retriedId || !noteAlreadySaved(e, id)) {
+        failed.current = { note: noteKey, id };
+        setError(`Couldn't save the note: ${e instanceof Error ? e.message : String(e)}`);
+        return;
+      }
+      failed.current = null;
     } finally {
       savingRef.current = false;
       setSaving(false);

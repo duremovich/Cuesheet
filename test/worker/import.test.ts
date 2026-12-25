@@ -209,6 +209,31 @@ describe("Airtable import", () => {
     expect((await importCsv(show.id, admin, new FormData(), "?append=1")).status).toBe(400);
   });
 
+  it("a cell that doesn't fit its column is left empty; the rest of the import goes in", async () => {
+    const admin = await loginAdmin();
+    const show = await createShow(admin);
+    const form = importForm([
+      ["Gear-Grid view.csv", "Name,Link\nA,https://a.com\nB,TBD\nC,https://c.com\n"],
+    ]);
+    form.append(
+      "mapping",
+      JSON.stringify({ tables: [{ file: "Gear-Grid view.csv", types: { Link: "url" } }] }),
+    );
+    const res = await importCsv(show.id, admin, form);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as ImportResponse).warnings).toEqual([
+      "Gear: Link: 1 value couldn't be read as url; left empty",
+    ]);
+    const snap = (await (
+      await api(`/api/shows/${show.id}/snapshot`, { cookie: admin })
+    ).json()) as SnapshotResponse;
+    expect(snap.tables.custom_rows.map((r) => r.custom)).toEqual([
+      { name: "A", link: "https://a.com" },
+      { name: "B" },
+      { name: "C", link: "https://c.com" },
+    ]);
+  });
+
   it("refuses to import into a show that has data unless asked to append", async () => {
     const admin = await loginAdmin();
     const show = await createShow(admin);

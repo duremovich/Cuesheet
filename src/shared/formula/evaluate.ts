@@ -55,6 +55,8 @@ export interface FormulaRecord {
 /** A link field's value: the linked records. */
 export interface RecordSet {
   records: FormulaRecord[];
+  /** A single link: `link.field` is the record's value, not a list of one. */
+  one?: boolean;
 }
 
 type Operand = Value | RecordSet;
@@ -131,10 +133,20 @@ function ev(n: Node, rec: FormulaRecord): Operand {
 function member(obj: Operand, name: string): Operand {
   if (isFormulaError(obj)) return obj;
   if (isRecordSet(obj)) {
-    const out: Value[] = [];
+    const vs: Operand[] = [];
     for (const r of obj.records) {
       const v = r.get(name);
       if (v === undefined) return err("#NAME", `Unknown field "${name}"`);
+      vs.push(v);
+    }
+    if (obj.one) return vs[0] ?? null;
+    // A link of the linked records stays a link, so a path can go on (`cues.scene.song`).
+    const sets = vs.filter(isRecordSet);
+    if (sets.length > 0 && vs.every((v) => v === null || isRecordSet(v))) {
+      return { records: sets.flatMap((s) => s.records) };
+    }
+    const out: Value[] = [];
+    for (const v of vs) {
       const x = finish(v);
       if (Array.isArray(x)) out.push(...x);
       else out.push(x);
@@ -147,6 +159,10 @@ function member(obj: Operand, name: string): Operand {
     return err("#NAME", `A pixel size has .w and .h, not .${name}`);
   }
   if (obj === null) return null;
+  // Every linked record's own link is empty.
+  if (Array.isArray(obj) && obj.every((v) => v === null)) return obj;
+  const bad = Array.isArray(obj) ? firstError(obj) : undefined;
+  if (bad) return bad;
   return err("#VALUE", `.${name} only applies to links and pixel sizes`);
 }
 

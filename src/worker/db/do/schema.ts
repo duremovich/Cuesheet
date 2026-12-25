@@ -551,7 +551,10 @@ export const pending_r2_deletes = sqliteTable(
     r2_key: text("r2_key").notNull(),
     size: integer("size").notNull(),
     deleted_at: integer("deleted_at").notNull(),
-    /** The deleted row (JSON, as stored): a restore recreates exactly this. */
+    /**
+     * The deleted row (JSON, as stored): a restore recreates exactly this. Replaced by a
+     * marker once the purge claims the file (it can't be restored from then on).
+     */
     row: text("row").notNull(),
   },
   (t) => [index("pending_r2_deletes_at_idx").on(t.deleted_at)],

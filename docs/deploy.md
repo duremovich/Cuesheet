@@ -184,11 +184,14 @@ calling-script print, papaparse, jszip, pdf.js…), that import fails. Two parts
   (the show store's unanswered batches) and running uploads hold the reload ("Reloading
   once your edits are saved…"); it happens when they settle.
 
+## Rollback
 
 - **Code:** `pnpm exec wrangler rollback --env production --config wrangler.jsonc` (or
   dashboard → the Worker → Deployments → Rollback). It returns to the previous version
   immediately. List versions with
   `pnpm exec wrangler deployments list --env production --config wrangler.jsonc`.
+- **Not by re-running an old run.** A re-run of a CI or deploy run only deploys when its
+  commit is still `main`'s newest; otherwise the deploy skips with a notice.
 - **D1 migrations don't roll back.** Keep migrations additive (see above) so the old code
   still works after a rollback. To undo a bad D1 data change, restore D1 from Time Travel:
   `pnpm exec wrangler d1 time-travel restore cuesheet --timestamp=<ISO time> --env production --config wrangler.jsonc`
