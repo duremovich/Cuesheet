@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, statfsSync } from "node:fs";
-import { defineConfig, devices } from "@playwright/test";
+import { chromium, defineConfig, devices } from "@playwright/test";
 
 // The e2e server builds the app and runs it with `vite preview` (the built Worker under
 // workerd, same as production) against a throwaway local state dir, so every run starts
@@ -43,6 +43,14 @@ for (const line of readFileSync(".dev.vars", "utf8").split("\n")) {
   if (m?.[1] && m[2] !== undefined) process.env[`E2E_${m[1]}`] = m[2].replace(/^"(.*)"$/, "$1");
 }
 
+// Playwright's own Chromium (what CI installs), else the one preinstalled in the Claude
+// cloud sandbox, which may be another build than the pinned Playwright asks for.
+const SANDBOX_CHROMIUM = "/opt/pw-browsers/chromium";
+const executablePath =
+  !existsSync(chromium.executablePath()) && existsSync(SANDBOX_CHROMIUM)
+    ? SANDBOX_CHROMIUM
+    : undefined;
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
@@ -60,6 +68,7 @@ export default defineConfig({
   use: {
     baseURL: ORIGIN,
     trace: "retain-on-failure",
+    launchOptions: { executablePath },
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {

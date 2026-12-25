@@ -1695,7 +1695,8 @@ position is kept outside React.
   `.github/workflows/deploy.yml` does build → `d1 migrations apply --remote --env production
   --config wrangler.jsonc` → deploy after CI passes on `main`, and skips with a notice
   without the `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` secrets or with the placeholder
-  database id. `compatibility_date` is the newest the local test runtime supports.
+  database id, and for a re-run of a commit that isn't `main`'s newest any more. GitHub
+  Actions are pinned to commit SHAs, and CI builds the production bundle too. `compatibility_date` is the newest the local test runtime supports.
 - **Stale builds** (docs/deploy.md, "Old tabs after a deploy"): `assets.not_found_handling`
   is `"none"`; `serveAsset` does the SPA fallback (index.html for any GET/HEAD with no
   file) except under `/assets/`, where a missing file is a 404, so an old tab's removed
@@ -2087,8 +2088,9 @@ such as the show title + presence moves to a second row; the user name hides).
 
 - Node 22, pnpm 10. Docker is not available.
 - Playwright uses the preinstalled Chromium: `PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers`,
-  `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`. `@playwright/test` is pinned to **1.56.1** because it
-  matches the installed `chromium-1194`; bump only together with the browser. Never run
+  `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`. `@playwright/test` is pinned to **1.56.1**
+  (`chromium-1194`, what CI installs). The sandbox may have a newer build (1243 in
+  2026-12): `playwright.config.ts` then runs `/opt/pw-browsers/chromium`. Never run
   `playwright install` here (CI does, in `.github/workflows/ci.yml`).
 - Outbound to `*.cloudflare.com` is blocked. `send_metrics: false` is set in
   `wrangler.jsonc` and CI sets `WRANGLER_SEND_METRICS=false`. The "Unable to fetch the

@@ -20,15 +20,22 @@ jobs:
     runs-on: ubuntu-24.04 # pinned: Playwright 1.56 has no chromium for ubuntu-latest (26.04)
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      # Actions are pinned to the commit their v4 tag pointed at: a moved tag can't run new
+      # code here or in the deploy.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Typecheck, lint, unit + worker tests
         run: pnpm check
+      # The bundle the deploy job ships (the e2e run below builds its own over it).
+      - name: Production build
+        run: pnpm build
+        env:
+          CLOUDFLARE_ENV: production
       - name: Install Chromium for Playwright
         run: pnpm exec playwright install --with-deps chromium
       # 3 workers (playwright.config.ts) on the 4-core runner; the 4th core runs workerd.
@@ -39,7 +46,7 @@ jobs:
       # Traces are kept for failed tests only (trace: retain-on-failure) and land in
       # test-results/; open one with `pnpm exec playwright show-trace <trace.zip>`.
       - name: Upload Playwright report and traces
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: playwright-report
