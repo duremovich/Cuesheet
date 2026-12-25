@@ -27,22 +27,37 @@ export function compareNumericText(a: string, b: string): number | null {
   if (!ma || !mb) return null;
   const d = Number.parseFloat(ma[1] ?? "") - Number.parseFloat(mb[1] ?? "");
   if (d !== 0) return d;
-  const sa = (ma[2] ?? "").toUpperCase();
-  const sb = (mb[2] ?? "").toUpperCase();
-  return sa === sb ? 0 : sa < sb ? -1 : 1;
+  return collator.compare(ma[2] ?? "", mb[2] ?? "");
+}
+
+/** The decimal a string starts with; of a dotted series (an IP, 1.2.3) its first number. */
+const LEADING_NUMBER = /^\s*(-?(?:\d+(?=(?:\.\d+){2})|\d+(?:\.\d*)?|\.\d+))(.*)$/s;
+
+/**
+ * Where a string sorts: strings starting with a number by that number, then by what follows
+ * it; the others before or after all of those, as the collation has them against digits.
+ */
+function sortKey(s: string): { rank: number; n: number; rest: string } {
+  const m = LEADING_NUMBER.exec(s);
+  if (m) return { rank: 0, n: Number.parseFloat(m[1] ?? ""), rest: (m[2] ?? "").trim() };
+  return { rank: collator.compare(s, "0") < 0 ? -1 : 1, n: 0, rest: s };
 }
 
 /**
- * Default comparator for two non-empty values. Numbers compare numerically, cue-number-like
- * strings by `compareNumericText`; other strings use a natural, case-insensitive collation.
+ * Default comparator for two non-empty values. Numbers compare numerically; strings starting
+ * with a number by that number, then the rest (cue numbers as `compareNumericText`); other
+ * strings by a natural, case-insensitive collation. Every string has one place (`sortKey`),
+ * so a column mixing formats sorts the same whatever order its rows were in.
  */
 export function compareValues(a: unknown, b: unknown): number {
   if (typeof a === "number" && typeof b === "number") return a - b;
   if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
   const sa = String(a);
   const sb = String(b);
-  const n = compareNumericText(sa, sb);
-  if (n !== null && n !== 0) return n;
+  const ka = sortKey(sa);
+  const kb = sortKey(sb);
+  const c = ka.rank - kb.rank || ka.n - kb.n || collator.compare(ka.rest, kb.rest);
+  if (c !== 0) return c;
   return collator.compare(sa, sb);
 }
 

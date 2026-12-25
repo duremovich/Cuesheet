@@ -408,7 +408,8 @@ A small expression language, deliberately smaller than Airtable's:
   plain number in that unit (`IN(width)`), a number → a length in that unit (`IN(12)`).
   A blank input makes arithmetic blank (a surface with no pixel size has no PPI).
 - Links: `LOOKUP(link.field)` (one value, or the list), `COUNT(link)`,
-  `SUM(link.field)`, `JOIN(link.field, ", ")`; `link.field` on a many-link is a list.
+  `SUM(link.field)`, `JOIN(link.field, ", ")`; `link.field` on a many-link is a list,
+  on a single link a value. Paths go on through links (`cue.scene.song`).
   A pixel size field reads `.w` / `.h`.
 - `ROUND` rounds half away from zero (±20 digits); `ASPECT` names 16:9, 16:10, 4:3,
   21:9, 32:9, 1:1 and 2.35:1 within 1%, else "1.86:1". Formulas nesting deeper than 200
@@ -422,7 +423,8 @@ conditional formatting. The built-in computed columns on Surfaces (`ppi`, `pixel
 `aspect_ratio`, `throw_width` = throw distance ÷ lens ratio) came in M3b; user-defined
 **formula custom fields** (M5a) name any column or custom field by label or key
 (`{PPI} * 2`, `{Gain factor} * {Width}`), may use other formula fields (a cycle is an
-error value), and read linked records through link fields. The engine is
+error value, also through links), and read any column of linked records, except files,
+through link fields (`parent.width`; a sensitive field is `#HIDDEN`). The engine is
 `src/shared/formula/`.
 
 ## Mapping from the Airtable base
