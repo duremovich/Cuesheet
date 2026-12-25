@@ -404,7 +404,13 @@ export function TableGrid<V>(config: TableConfig<V>) {
           {view.toolbar}
           {config.toolbar}
           {printTab && <PrintViewLink tab={printTab} viewId={view.viewId} />}
-          {canInsert && <ToolbarButton onClick={addAtEnd}>+ Add {config.noun}</ToolbarButton>}
+          {canInsert && (
+            // Not before the rows are in: with no grid to focus yet, what's typed next would
+            // be lost, and its spaces would press this button again.
+            <ToolbarButton onClick={addAtEnd} disabled={status !== "ready"}>
+              + Add {config.noun}
+            </ToolbarButton>
+          )}
         </>
       }
       notice={count === 0 ? config.empty : null}

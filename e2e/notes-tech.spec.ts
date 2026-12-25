@@ -443,6 +443,38 @@ test("Notes tab: double-clicking inside a note being typed keeps it, and it stil
   expect(saved.body).toBe(text);
 });
 
+// While the table loads there's no grid to type into: the text went to the button, whose
+// focus turned every space into another empty row.
+test("+ Add waits for the table to load, then typing goes into the new row", async ({
+  browser,
+}) => {
+  const page = await newPage(browser);
+  const showId = await apiCreateShow(page, uniqueName("Add early"));
+  for (const [tab, button, grid, type] of [
+    ["notes", "+ Add note", "Notes", "three words here"],
+    ["cues", "+ Add cue", "Cue list", "12"],
+  ] as const) {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/snapshot", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(`/shows/${showId}/${tab}`);
+    const add = page.getByRole("button", { name: button });
+    await expect(add).toBeDisabled();
+    release();
+    await add.click();
+    await page.keyboard.type(type);
+    const table = page.getByRole("grid", { name: grid });
+    await expect(table.locator("[data-editor]")).toHaveValue(type);
+    await expect(table.getByTestId("grid-row")).toHaveCount(1);
+    await page.unroute("**/snapshot");
+  }
+});
+
 test("quick-add at 390px: pick a cue, save, the cue stays picked", async ({ browser }) => {
   const admin = await newPage(browser);
   const showId = await apiCreateShow(admin, uniqueName("Quick"));

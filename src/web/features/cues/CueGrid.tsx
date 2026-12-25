@@ -501,7 +501,11 @@ export function CueGrid() {
           {vc.toolbar}
           <PrintViewLink tab="cues" viewId={vc.viewId} />
           {editable && (
-            <ToolbarButton onClick={addCueAtEnd} title="Add a cue at the end of the show">
+            <ToolbarButton
+              onClick={addCueAtEnd}
+              disabled={state.status !== "ready"} // no grid to focus yet (see TableGrid)
+              title="Add a cue at the end of the show"
+            >
               + Add cue
             </ToolbarButton>
           )}
