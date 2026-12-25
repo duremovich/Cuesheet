@@ -128,9 +128,12 @@ export function pageLabelOf(line: string): string | null {
   return m?.[1] ?? null;
 }
 
-/** Page infos for pages 1..n, with the labels found (else the page number). */
+/** Page infos for pages 1..n, with the labels found (else the page number, not `printed`). */
 export function pageInfos(pages: number[], labels: Map<number, string>): ScriptPageInfo[] {
-  return pages.map((page) => ({ page, label: labels.get(page) ?? String(page) }));
+  return pages.map((page) => {
+    const label = labels.get(page);
+    return label === undefined ? { page, label: String(page), printed: false } : { page, label };
+  });
 }
 
 /** Blocks per page when a source has no page breaks (roughly a printed script page). */

@@ -30,6 +30,7 @@ import {
   actionText,
   type BasePage,
   basePageName,
+  basePageOption,
   buildPlan,
   checkPlan,
   defaultVersionLabel,
@@ -49,6 +50,11 @@ export interface AddPagesPanelProps {
   original: AttachmentRow | null;
   onDone: (res: ImportVersionResponse, originalError: string | null, file: File) => void;
   onCancel: () => void;
+  /**
+   * An import from this panel started (true) or failed (false; `onDone` when it's in). The
+   * new version becomes the current one meanwhile: keep the panel on `version` until then.
+   */
+  onImporting?: (importing: boolean) => void;
   /** Switch to "Import new version" (when this version has no PDF to add to). */
   onImportFull: () => void;
 }
@@ -64,7 +70,8 @@ type Phase =
 function dominantShape(base: readonly BasePage[]): string | null {
   const counts = new Map<string, number>();
   for (const p of base) {
-    if (p.label) counts.set(labelShape(p.label), (counts.get(labelShape(p.label)) ?? 0) + 1);
+    if (p.label && p.printed !== false)
+      counts.set(labelShape(p.label), (counts.get(labelShape(p.label)) ?? 0) + 1);
   }
   let best: string | null = null;
   for (const [shape, n] of counts) if (!best || n > (counts.get(best) ?? 0)) best = shape;
@@ -120,10 +127,13 @@ function AddPagesBody({
   original,
   onDone,
   onCancel,
+  onImporting,
 }: AddPagesPanelProps & { original: AttachmentRow }) {
   const { text: baseText, error: baseError } = useScriptText(version.id);
   const base = useMemo<BasePage[]>(
-    () => baseText?.pages.map((p) => ({ index: p.page - 1, label: p.label })) ?? [],
+    () =>
+      baseText?.pages.map(({ page, label, printed }) => ({ index: page - 1, label, printed })) ??
+      [],
     [baseText],
   );
   const [files, setFiles] = useState<IncomingFile[]>([]);
@@ -219,6 +229,7 @@ function AddPagesBody({
     const versionLabel = label.trim() || "Added pages";
     setError(null);
     setPhase({ kind: "importing", file, text, diff, step: "Saving the script…" });
+    onImporting?.(true);
     let res: ImportVersionResponse;
     try {
       res = await source.importVersion({
@@ -230,6 +241,7 @@ function AddPagesBody({
     } catch (e) {
       setError(`Couldn't import the script: ${e instanceof Error ? e.message : String(e)}`);
       setPhase({ kind: "preview", file, text, diff });
+      onImporting?.(false);
       return;
     }
     setPhase({ kind: "importing", file, text, diff, step: "Uploading the merged PDF…" });
@@ -418,7 +430,7 @@ function AddPagesBody({
           <option value="">Remove a page…</option>
           {removable.map((p) => (
             <option key={p.index} value={p.index}>
-              {basePageName(p)}
+              {basePageOption(base, p)}
             </option>
           ))}
         </select>
@@ -577,7 +589,7 @@ function PlanRowView({
               )}
               {base.map((p) => (
                 <option key={p.index} value={p.index}>
-                  {basePageName(p)}
+                  {basePageOption(base, p)}
                 </option>
               ))}
             </select>
@@ -589,7 +601,9 @@ function PlanRowView({
           </p>
         )}
         {!error && warning && <p className={styles.addPagesWarn}>{warning}</p>}
-        {!error && !warning && row.why && <p className="muted">{row.why}</p>}
+        {(!error || action.kind === "choose") && !warning && row.why && (
+          <p className="muted">{row.why}</p>
+        )}
       </td>
     </tr>
   );

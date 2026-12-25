@@ -1533,3 +1533,216 @@ describe("DataGrid drafts that can't be stored", () => {
     expect(mark("r1", "qty")).toBeNull();
   });
 });
+
+describe("DataGrid batches, hidden rows and late picks", () => {
+  it("a paste, its undo and a cleared range are one onEdits each; one undo covers the paste", () => {
+    const s = spies();
+    const onEdits = vi.fn();
+    render(<Harness initial={THREE} s={s} extra={{ onEdits }} />);
+    pointerDown(cell("r1", "name"));
+    const { event } = clipboardEvent("paste", { "text/plain": "one\t10\nB\t20" });
+    act(() => cell("r1", "name").dispatchEvent(event));
+    expect(onEdits.mock.calls).toEqual([
+      [
+        [
+          { rowId: "r1", key: "qty", value: 10 },
+          { rowId: "r2", key: "name", value: "B" },
+          { rowId: "r2", key: "qty", value: 20 },
+        ],
+        {},
+      ],
+    ]);
+    pointerDown(cell("r1", "name"));
+    press("ArrowDown", { shift: true });
+    press("Delete");
+    expect(onEdits).toHaveBeenCalledTimes(2);
+    expect(s.onEdit).not.toHaveBeenCalled();
+    // A single cell is still an onEdit.
+    pointerDown(cell("r3", "name"));
+    press("Delete");
+    expect(onEdits).toHaveBeenCalledTimes(2);
+    expect(s.onEdit.mock.calls).toEqual([["r3", "name", ""]]);
+  });
+
+  it("undo and redo replay the whole step in one onEdits; a refused one is reported", async () => {
+    const onEdits = vi.fn<(edits: { rowId: string; value: unknown }[], ctx: object) => unknown>();
+    const onError = vi.fn();
+    function Batched() {
+      const [rows, setRows] = useState(THREE);
+      return (
+        <DataGrid<R>
+          columns={makeColumns({})}
+          rows={rows}
+          rowId={(r) => r.id}
+          onEdit={() => {}}
+          onError={onError}
+          onEdits={(edits, ctx) => {
+            setRows((rs) =>
+              rs.map((r) =>
+                edits
+                  .filter((e) => e.rowId === r.id)
+                  .reduce((x, e) => Object.assign(x, { [e.key]: e.value }), { ...r }),
+              ),
+            );
+            return onEdits(edits, ctx);
+          }}
+        />
+      );
+    }
+    render(<Batched />);
+    pointerDown(cell("r1", "name"));
+    const { event } = clipboardEvent("paste", { "text/plain": "A\nB\nC" });
+    act(() => cell("r1", "name").dispatchEvent(event));
+    press("z", { mod: true });
+    expect(cell("r1", "name").textContent + (cell("r3", "name").textContent ?? "")).toBe(
+      "onethree",
+    );
+    expect(onEdits).toHaveBeenCalledTimes(2);
+    expect(onEdits.mock.calls[1]?.[1]).toEqual({ replay: "undo" });
+    onEdits.mockImplementationOnce(() => Promise.reject(new Error("no")));
+    press("z", { mod: true, shift: true });
+    await wait();
+    expect(onEdits.mock.calls[2]?.[1]).toEqual({ replay: "redo" });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), "edit");
+  });
+
+  it("undo reaches a row the edit filtered out, and a column hidden since", () => {
+    const onEdit = vi.fn();
+    const all = new Map(THREE.map((r) => [r.id, r]));
+    const columns = makeColumns({});
+    const ui = (hide: boolean) => (
+      <DataGrid<R>
+        columns={hide ? columns.filter((c) => c.key !== "qty") : columns}
+        sortColumns={columns}
+        rows={[...all.values()].filter((r) => r.name !== "Done")}
+        rowId={(r) => r.id}
+        findRow={(id) => all.get(id)}
+        onEdit={(id, key, value) => {
+          onEdit(id, key, value);
+          all.set(id, { ...(all.get(id) as R), [key]: value });
+        }}
+      />
+    );
+    const v = render(ui(false));
+    pointerDown(cell("r2", "qty"));
+    press("Delete");
+    v.rerender(ui(false));
+    pointerDown(cell("r1", "name"));
+    press("D");
+    setInputValue(editor() as HTMLInputElement, "Done");
+    press("Enter");
+    v.rerender(ui(true));
+    expect(rowOrder()).toEqual(["r2", "r3"]);
+    press("z", { mod: true });
+    expect(onEdit).toHaveBeenLastCalledWith("r1", "name", "one");
+    v.rerender(ui(true));
+    press("z", { mod: true });
+    expect(onEdit).toHaveBeenLastCalledWith("r2", "qty", 2);
+  });
+
+  it("a slow Create links to the cell it was made in, not the one open by then", async () => {
+    const s = spies();
+    let finish = () => {};
+    const columns = makeColumns({
+      create: (name) =>
+        new Promise((resolve) => {
+          finish = () => resolve({ id: "x9", label: name });
+        }),
+    });
+    render(<Harness initial={THREE} s={s} columns={columns} />);
+    pointerDown(cell("r1", "ref"));
+    press("N");
+    setInputValue(document.activeElement as HTMLInputElement, "New thing");
+    await wait(150);
+    press("Enter");
+    pointerDown(cell("r3", "ref"));
+    press("M");
+    await wait(150);
+    act(() => finish());
+    await wait();
+    expect(s.onEdit.mock.calls).toEqual([["r1", "ref", { id: "x9", label: "New thing" }]]);
+    // The other cell's picker is still open, with its text.
+    expect((document.activeElement as HTMLInputElement).value).toBe("M");
+  });
+
+  it("a multi picker keeps what someone else linked while it was open", async () => {
+    const s = spies();
+    type M = R & { tags?: PickerItem[] };
+    let setRows: React.Dispatch<React.SetStateAction<R[]>> = () => {};
+    const columns: Column<R>[] = [
+      { key: "name", title: "Name", type: "text", getValue: (r) => r.name },
+      {
+        key: "tags",
+        title: "Tags",
+        type: "multilink",
+        search: () => [{ id: "a", label: "A" }],
+        getValue: (r) => (r as M).tags ?? [],
+      },
+    ];
+    const remote = (set: typeof setRows) => {
+      setRows = set;
+    };
+    render(<Harness initial={THREE} s={s} columns={columns} remote={remote} />);
+    pointerDown(cell("r1", "tags"));
+    press("Enter");
+    await wait(150);
+    const z = { id: "z", label: "Theirs" };
+    act(() => setRows((rs) => rs.map((r) => (r.id === "r1" ? { ...r, tags: [z] } : r))));
+    setInputValue(document.activeElement as HTMLInputElement, "A");
+    await wait(150);
+    press("Enter");
+    await wait();
+    expect(s.onEdit.mock.calls).toEqual([["r1", "tags", [z, { id: "a", label: "A" }]]]);
+    // Backspace in the empty search removes the last one only.
+    press("Backspace");
+    expect(s.onEdit).toHaveBeenLastCalledWith("r1", "tags", [z]);
+  });
+
+  it("Duplicate copies hidden columns too, and leaves sections alone", async () => {
+    const s = spies();
+    const all = makeColumns({});
+    const rows = [row("s1", "ACT ONE", { section: true }), row("r1", "one", { note: "hush" })];
+    render(
+      <Harness
+        initial={rows}
+        s={s}
+        columns={all.filter((c) => c.key !== "note")}
+        extra={{ sortColumns: all }}
+      />,
+    );
+    pointerDown(cell("s1", "name"));
+    press("d", { mod: true });
+    await wait();
+    expect(s.onInsert).not.toHaveBeenCalled();
+    pointerDown(cell("r1", "name"));
+    press("d", { mod: true });
+    await wait();
+    expect(s.onEdit.mock.calls.map((c) => c.slice(1))).toEqual([
+      ["name", "one"],
+      ["note", "hush"],
+    ]);
+  });
+
+  it("a cancelled pointer (pointercancel) doesn't move the dragged row", () => {
+    const P = (window.PointerEvent ?? MouseEvent) as typeof MouseEvent;
+    const drag = (end: string) => {
+      const s = spies();
+      const v = render(<Harness initial={THREE} s={s} extra={{ rowHeight: "compact" }} />);
+      const grip = v.container.querySelector('[aria-label="Drag row 1 to reorder"]');
+      act(() => {
+        grip?.dispatchEvent(
+          new P("pointerdown", { bubbles: true, cancelable: true, button: 0, clientY: 50 }),
+        );
+        window.dispatchEvent(new P("pointermove", { clientY: 110 }));
+      });
+      act(() => {
+        window.dispatchEvent(new P(end));
+      });
+      v.unmount();
+      return s.onMove.mock.calls;
+    };
+    expect(drag("pointerup")).toEqual([["r1", { afterRowId: "r3" }]]);
+    expect(drag("pointercancel")).toEqual([]);
+  });
+});

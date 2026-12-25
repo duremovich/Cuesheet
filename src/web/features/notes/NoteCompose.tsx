@@ -197,7 +197,8 @@ export const NoteCompose = forwardRef<NoteComposeHandle, NoteComposeProps>(funct
   /**
    * Save, then clear the box. Nothing is cleared (and no "Saved") until the server has
    * accepted the note: on failure the text, types, priority and assignees stay put and the
-   * error shows under the box, so nothing typed during tech is lost.
+   * error shows under the box, so nothing typed during tech is lost. What you add while it
+   * saves (text, photos, people) stays for the next note.
    */
   const save = async () => {
     if (!canSave || savingRef.current) return;
@@ -239,13 +240,18 @@ export const NoteCompose = forwardRef<NoteComposeHandle, NoteComposeProps>(funct
         { table: "notes", recordId: id },
         files.map((f) => f.file),
       );
-      setFiles([]);
+      setFiles((list) => list.filter((f) => !files.includes(f)));
     }
     writePref(typesPrefKey(ws.userId), activeTypes);
-    // Only clear what's still the saved text (typing may have continued meanwhile).
-    setText((t) => (t === text ? "" : t));
-    setPriority(null);
-    setAssignees([]);
+    // Only clear what was saved (typing may have continued meanwhile).
+    const typed = input.current?.value ?? "";
+    if (typed.startsWith(text)) {
+      const rest = typed.slice(text.length).trimStart();
+      mentionAt.current = Math.max(0, mentionAt.current - (typed.length - rest.length));
+      setText(rest);
+    }
+    setPriority((p) => (p === priority ? null : p));
+    setAssignees((list) => list.filter((a) => !assignees.includes(a)));
     setFlash(`Saved to ${where}`);
     onSaved?.({ id, target: p.target, where });
   };

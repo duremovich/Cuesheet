@@ -5,7 +5,7 @@
 // or results out of range show a message and write nothing. Lengths show in the grid's
 // active unit (view override → your unit → show default), live; the calculator's own
 // toggle sets your unit.
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { aspectText } from "../../../shared/formula";
 import type { SurfaceRow } from "../../../shared/tables";
 import {
@@ -81,9 +81,12 @@ function CalcInput({
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState<string | null>(null);
   const errorId = useId();
+  /** The text the draft started from: the value may change (someone else) while focused. */
+  const seed = useRef("");
+  const cancelled = useRef(false);
   const commit = () => {
-    if (draft === null) return;
-    if (draft.trim() === edit.trim()) {
+    if (draft === null || cancelled.current) return;
+    if (draft.trim() === seed.current.trim() || draft.trim() === edit.trim()) {
       setDraft(null);
       setInvalid(null);
       return;
@@ -114,9 +117,12 @@ function CalcInput({
         placeholder={placeholder}
         value={draft ?? display}
         onFocus={() => {
-          if (draft === null) setDraft(edit);
+          if (draft !== null) return;
+          seed.current = edit;
+          setDraft(edit);
         }}
         onChange={(e) => {
+          if (draft === null) seed.current = edit;
           setDraft(e.target.value);
           setInvalid(null);
         }}
@@ -131,7 +137,10 @@ function CalcInput({
             e.stopPropagation();
             setDraft(null);
             setInvalid(null);
+            // The blur runs `commit` at once, still with this render's draft.
+            cancelled.current = true;
             e.currentTarget.blur();
+            cancelled.current = false;
           }
         }}
       />

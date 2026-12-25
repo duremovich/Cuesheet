@@ -5,21 +5,21 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { MIN_PASSWORD_LENGTH } from "../../shared/api";
 import { api } from "../lib/api";
-import { useAuth } from "../lib/auth";
+import { endSession, useAuth } from "../lib/auth";
 import styles from "./AppHeader.module.css";
 
-/** Ends every session of this account (this browser too) and goes to sign in. */
+/** Ends every session of this account (this browser too) and goes to sign in; throws if it failed. */
 export function useSignOutEverywhere(): () => Promise<void> {
   const { setUser } = useAuth();
   const navigate = useNavigate();
   return async () => {
-    await api.logoutAll().catch(() => undefined);
+    await endSession(api.logoutAll);
     setUser(null);
     navigate("/login");
   };
 }
 
-export function AccountMenu() {
+export function AccountMenu({ onError }: { onError: (message: string) => void }) {
   const navigate = useNavigate();
   const signOutAll = useSignOutEverywhere();
   const [open, setOpen] = useState(false);
@@ -41,7 +41,7 @@ export function AccountMenu() {
   const signOutEverywhere = async () => {
     setOpen(false);
     if (!window.confirm("Sign out on every device and browser, this one included?")) return;
-    await signOutAll();
+    await signOutAll().catch(() => onError("Couldn't sign out everywhere. Try again."));
   };
 
   return (

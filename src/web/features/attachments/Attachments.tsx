@@ -466,6 +466,8 @@ function Caption({ file, onCommit }: { file: AttachmentRow; onCommit: (caption: 
   // The live draft, so Enter/Escape followed by the blur they cause commits at most once
   // (and Escape not at all), whatever render the handlers closed over.
   const live = useRef<string | null>(null);
+  /** What the draft started from: left as it was, there's nothing to save. */
+  const seed = useRef("");
   const edit = (value: string | null) => {
     live.current = value;
     setDraft(value);
@@ -475,7 +477,7 @@ function Caption({ file, onCommit }: { file: AttachmentRow; onCommit: (caption: 
     const value = live.current;
     if (value === null) return;
     edit(null);
-    onCommit(value);
+    if (value !== seed.current) onCommit(value);
   };
   return (
     <input
@@ -484,7 +486,10 @@ function Caption({ file, onCommit }: { file: AttachmentRow; onCommit: (caption: 
       aria-label={`Caption for ${file.filename}`}
       value={shown}
       maxLength={500}
-      onFocus={() => edit(captionOf(file))}
+      onFocus={() => {
+        seed.current = captionOf(file);
+        edit(seed.current);
+      }}
       onChange={(e) => edit(e.target.value)}
       onBlur={finish}
       onKeyDown={(e) => {

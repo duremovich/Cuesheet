@@ -79,6 +79,8 @@ export async function retryAfter(
   db: D1Database,
   limits: readonly Limit[],
   now: number,
+  /** Events of the caller's own already counted (`takeAttempt`), allowed on top of `max`. */
+  own = 0,
 ): Promise<number> {
   let wait = 0;
   for (const limit of limits) {
@@ -89,12 +91,45 @@ export async function retryAfter(
         .prepare(
           "SELECT at FROM rate_limit_events WHERE key = ?1 AND at > ?2 ORDER BY at DESC LIMIT 1 OFFSET ?3",
         )
-        .bind(key, now - w.ms, w.max - 1)
+        .bind(key, now - w.ms, w.max - 1 + own)
         .first<{ at: number }>();
       if (row) wait = Math.max(wait, Math.ceil((row.at + w.ms - now) / 1000));
     }
   }
   return wait;
+}
+
+/**
+ * Count an attempt *before* checking it, so guesses sent at the same moment can't all slip
+ * under the limit (checking first and counting afterwards let a burst through). Over a
+ * limit: `{wait}` (seconds), and the refused attempt isn't counted. Otherwise the attempt
+ * stands as a failure unless the caller `release`s it because it succeeded.
+ */
+export async function takeAttempt(
+  db: D1Database,
+  limits: readonly Limit[],
+  now: number,
+): Promise<{ wait: number; release: () => Promise<void> }> {
+  const inserted = await db.batch<{ id: number }>(
+    limits.flatMap((limit) => [
+      db
+        .prepare("DELETE FROM rate_limit_events WHERE key = ?1 AND at <= ?2")
+        .bind(keyOf(limit), now - LONGEST(windowsOf(limit))),
+      db
+        .prepare("INSERT INTO rate_limit_events (key, at) VALUES (?1, ?2) RETURNING rowid AS id")
+        .bind(keyOf(limit), now),
+    ]),
+  );
+  const ids = inserted.flatMap((r) => r.results.map((row) => row.id));
+  const release = async () => {
+    await db.batch(
+      ids.map((id) => db.prepare("DELETE FROM rate_limit_events WHERE rowid = ?1").bind(id)),
+    );
+  };
+  // Our own event is in there too, so the window may hold `max` others besides it.
+  const wait = await retryAfter(db, limits, now, 1);
+  if (wait > 0) await release();
+  return { wait, release };
 }
 
 /** Count one event for each key (and prune what's older than its longest window). */
@@ -146,9 +181,23 @@ export async function pruneRateLimits(db: D1Database, now: number): Promise<void
     .run();
 }
 
-/** The client's IP as Cloudflare reports it ("unknown" locally without the header). */
+/**
+ * The client's IP as Cloudflare reports it ("unknown" locally without the header). IPv6 is
+ * cut to its /64: one connection usually gets a whole /64, so a full address is no limit.
+ */
 export function clientIp(c: Context): string {
-  return c.req.header("CF-Connecting-IP") ?? "unknown";
+  return rateLimitIp(c.req.header("CF-Connecting-IP") ?? "unknown");
+}
+
+export function rateLimitIp(ip: string): string {
+  if (!ip.includes(":") || ip.includes(".")) return ip; // IPv4 (also as ::ffff:1.2.3.4)
+  const [head = "", tail] = ip.toLowerCase().split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const gap = tail === undefined ? 0 : Math.max(0, 8 - left.length - right.length);
+  const groups = [...left, ...Array<string>(gap).fill("0"), ...right];
+  const net = groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, ""));
+  return `${net.join(":")}::/64`;
 }
 
 /** A 429 with `Retry-After` and a message that says nothing about the account. */

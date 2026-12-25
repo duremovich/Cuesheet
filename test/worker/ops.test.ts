@@ -363,6 +363,36 @@ describe("ops: undo of a delete", () => {
     const created = res.ops.find((o) => o.op === "create" && o.id === c);
     expect((created as { fields: Record<string, unknown> }).fields.created_by).toBe("u-alice");
   });
+
+  it("a commenter gets their own note back, but can't write under someone else's name", async () => {
+    const stub = await freshShow();
+    const [mine, theirs] = [newId(), newId()];
+    const note = (id: string, body: string): Op => ({
+      op: "create",
+      table: "notes",
+      id,
+      fields: { body, status: "Done" },
+    });
+    const com = ctx("commenter", "u-com");
+    const author = async (id: string) =>
+      (await snapshot(stub)).tables.notes.find((x) => x.id === id)?.created_by;
+    ok(await stub.mutate(com, [note(mine, "mine")]));
+    ok(await stub.mutate(ctx("editor", "u-alice"), [note(theirs, "Alice's")]));
+
+    // Their own delete and undo; then an editor's of the commenter's note.
+    ok(await stub.mutate(com, [{ op: "delete", table: "notes", id: mine }]));
+    ok(await stub.mutate(com, [note(mine, "mine")]));
+    expect(await author(mine)).toBe("u-com");
+    ok(await stub.mutate(ctx("editor", "u-bob"), [{ op: "delete", table: "notes", id: mine }]));
+    ok(await stub.mutate(ctx("editor", "u-bob"), [note(mine, "mine")]));
+    expect(await author(mine)).toBe("u-com");
+
+    // Reusing the id of Alice's deleted note: it's the commenter's note.
+    ok(await stub.mutate(ctx("editor", "u-alice"), [{ op: "delete", table: "notes", id: theirs }]));
+    ok(await stub.mutate(com, [note(theirs, "not Alice's words")]));
+    const row = (await snapshot(stub)).tables.notes.find((x) => x.id === theirs);
+    expect(row).toMatchObject({ created_by: "u-com", completed_by: "u-com" });
+  });
 });
 
 describe("ops: roles", () => {

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useAuth } from "../lib/auth";
 import { AccountMenu } from "./AccountMenu";
@@ -9,6 +9,7 @@ import { ThemeToggle } from "./ThemeToggle";
 export function AppHeader({ children }: { children?: ReactNode }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [error, setError] = useState<string | null>(null);
 
   return (
     <header className={styles.header}>
@@ -26,13 +27,23 @@ export function AppHeader({ children }: { children?: ReactNode }) {
             <button
               type="button"
               onClick={async () => {
-                await logout();
-                navigate("/login");
+                setError(null);
+                try {
+                  await logout();
+                  navigate("/login");
+                } catch {
+                  setError("Couldn't sign out. You're still signed in; try again.");
+                }
               }}
             >
               Sign out
             </button>
-            <AccountMenu />
+            <AccountMenu onError={setError} />
+            {error && (
+              <span role="alert" className={styles.signOutError}>
+                {error}
+              </span>
+            )}
           </>
         )}
       </div>

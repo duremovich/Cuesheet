@@ -33,6 +33,7 @@ import {
   emailChangeLimits,
   recordFailure,
   retryAfter,
+  takeAttempt,
   tooMany,
 } from "../auth/rate-limit";
 import {
@@ -167,17 +168,17 @@ export const meRoutes = new Hono<AppEnv>()
     const now = Date.now();
     // The same key as a password change: both are guesses at this account's password.
     const keys = [`password:user:${c.var.user.id}`];
-    const wait = await retryAfter(c.env.DB, keys, now);
-    if (wait > 0) return tooMany(c, wait);
+    const attempt = await takeAttempt(c.env.DB, keys, now);
+    if (attempt.wait > 0) return tooMany(c, attempt.wait);
     const row = await c.var.db
       .select({ hash: schema.users.passwordHash, email: schema.users.email })
       .from(schema.users)
       .where(eq(schema.users.id, c.var.user.id))
       .get();
     if (!row || !(await verifyPassword(str(body?.currentPassword), row.hash))) {
-      await recordFailure(c.env.DB, keys, now);
       return c.json({ error: "The current password is wrong" }, 400);
     }
+    await attempt.release();
     if (newEmail === row.email) return c.json({ error: "That's already your login email" }, 400);
     const taken = await c.var.db
       .select({ id: schema.users.id })

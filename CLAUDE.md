@@ -465,6 +465,9 @@ views" below).
   `createOps`/`moveOps`/`deleteOps` (the grid then offers no insert/drag/delete).
 - **Grid callbacks → ops** (`features/shared/ops.ts`): `onEdit` → the table's edit ops
   (text `""` → `null`; link lists via `linkDiffOps`: minimal link/unlink with positions).
+  `onEdits` (a paste, a cleared range, Duplicate's cells, every undo / redo step) → the same
+  ops in one batch (`mutateInBatches`); for cues `cues/sceneMoves.ts` adds the move a scene
+  change makes, and undo reverses it.
   `onInsert({afterRowId, beforeRowId, groupId})` → one `create` with
   `placementFor(pos, groupOrder(groups))`: the display neighbour as `after`/`before` (under
   a live sort this places the row in show order next to the row it was inserted beside);
@@ -506,7 +509,7 @@ views" below).
   reusing the grid's value shapes, `parseText` and `RecordPicker`; `panelFields.ts`
   decides editability from `column.editable` and skips unchanged or unparsable values; a
   text draft is local while focused, so remote edits don't clobber it; Enter or blur
-  commits, Escape reverts; long text grows with its content, never hiding text past its
+  commits, Escape reverts, a draft you didn't change is never written; long text grows with its content, never hiding text past its
   bottom edge: `useAutoGrow` in `lib/useAutoGrow.ts`, also used by the note card editor, the
   compose box (to 200 px, then it scrolls) and a version's Changes), **Notes** (cues,
   content, scenes: `NotesPanel`), **Content**
@@ -632,7 +635,7 @@ views" below).
   return shared views plus the caller's own; the DO sends ops on a personal view only to
   its owner's sockets (tagged by user id) and everyone else gets the same `ops` message
   without them (possibly empty), so versions stay gap-free (`Batch.viewOwners`,
-  `ShowDO.broadcastBatch`). **Defaults:** `seedDefaultViews` runs when the DO starts and
+  `ShowDO.broadcastBatch`); the `/mutate` response is filtered the same way. **Defaults:** `seedDefaultViews` runs when the DO starts and
   gives a data table with no shared view (a show created before views existed) its shared
   default ("All cues" grouped by scene, "All notes" by status, "All content" by scene,
   scenes/people ungrouped), without logging a change or bumping the version. Since the last
@@ -651,8 +654,8 @@ views" below).
   column changes). The server rebuilds every config it stores from known keys only
   (`sanitizeViewConfig`: unknown keys are dropped; 400 for unknown fields, an operator the
   field's kind doesn't take (`OPS_BY_KIND`), a value of the wrong shape for its operator,
-  grouping by a non-select/link field, duplicate sort keys, or frozenCount above the column
-  count). `fields` lists order/width/hidden; unlisted columns follow in default order,
+  grouping by a non-select/link field, or duplicate sort keys; a `frozenCount` above the
+  column count is lowered to it, so deleting a custom field never leaves an unsavable view). `fields` lists order/width/hidden; unlisted columns follow in default order,
   shown, so new columns appear in old views. Order changes come from the Fields popover
   (drag / ↑↓) or from dragging a grid header (`onColumnMove` → `moveField` in
   `evaluate.ts`: next to the shown target, hidden fields keep their place, `frozenCount`
@@ -691,7 +694,7 @@ views" below).
   A shared view changed by an editor is a draft (`drafts.ts`, localStorage
   `cuesheet.viewdraft.<user>.<show>.<view>`, with the base config and the view's
   `updated_at` it started from; drafts older than 7 days are dropped) until **Save view** /
-  **Discard**. If the view was saved by someone else since, the draft shows "This view
+  **Discard** (Save keeps the draft until the server has it, so a failed save loses nothing). If the view was saved by someone else since, the draft shows "This view
   changed since your draft" with **Rebase** (`rebaseDraft`: each top-level config key you
   changed, onto the new saved config) / **Discard**; Save never writes over it.
   Viewers/commenters on a shared view: column widths and frozen count are their own
@@ -1036,7 +1039,8 @@ position is kept outside React.
   matched/moved/changed/missing/manual), `confidence`. The migration also seeds
   `cues.status` "Cut" (the resolve screen's Cut).
 - **Where the text lives.** The extracted text of a version (`ScriptText`: `blocks`
-  `{i, page, kind, text}` with 1-based physical pages, `pages` `{page, label}`, `source`,
+  `{i, page, kind, text}` with 1-based physical pages, `pages` `{page, label,
+  printed?: false}` (`printed: false`: no label found on the page; absent on older texts), `source`,
   `confidence`, optional `warnings`) is gzipped JSON in R2 at
   `shows/<showId>/script/<versionId>-<nonce>.json.gz` (`scriptTextKey`; a random nonce per
   import, so purging a deleted version's text can never hit a live one), **never in
@@ -1090,7 +1094,8 @@ position is kept outside React.
   predicted in the new text through a patience diff of block texts (`mapBlocks`),
   interpolated between unchanged blocks; then 1. prefix + quote + suffix exact →
   `matched` (same printed page label and ≤ 3 blocks from the prediction, `NEAR_BLOCKS`)
-  or `moved`, confidence 1; 2. **cut check**: the anchor's old blocks all unmapped with
+  or `moved`, confidence 1; never on a line the diff pairs with another old line, and the
+  anchor's own line (≥ 4 words), unchanged where it was, beats a farther copy; 2. **cut check**: the anchor's old blocks all unmapped with
   their unchanged neighbours now adjacent, or prefix and suffix meeting (or both in one
   block that no longer holds the quote) → `missing`, unless the quote (≥ 4 words,
   `MIN_MOVE_WORDS`) occurs exactly once elsewhere (then it moved: matched/moved, 0.9);
@@ -1103,10 +1108,12 @@ position is kept outside React.
   within ±15% (`WINDOW`) of the prediction, then everywhere, ranked by score × (1 −
   0.1·min(1, distance/window)), accepted at ≥ **0.8** (`FUZZY_THRESHOLD`) → `changed`,
   confidence = the raw score, top-3 `candidates`; 6. one side of the context (≥ 8 chars,
-  the side nearer the prediction) → `changed` 0.5; 7. `missing` (`to: null`, fuzzy
+  the side nearer the prediction) → `changed` 0.5, that span as the first candidate; 7. `missing` (`to: null`, fuzzy
   candidates even below 0.8). **Never someone else's line**: a span only in new blocks the
   diff pairs with *other* old blocks is never accepted as an exact or fuzzy match (only
-  listed as a candidate). An anchor with no position (block < 0) searches without a
+  listed as a candidate). **An anchor still `changed` or `missing` on the base version stays
+  flagged on the next** (`AnchorInput.unresolved`): found again it's `changed`, its
+  confidence not raised (missing: at most 0.6). An anchor with no position (block < 0) searches without a
   prediction. Regression scenarios from the M4a review: `scenarios.test.ts` (fixture
   `scene.fixture.ts`). `normalizeText` (NFKC, curly
   quotes/primes → straight, all dashes → "-", zero-width/soft hyphens removed, whitespace
@@ -1185,7 +1192,8 @@ position is kept outside React.
   and re-anchors the previous version's cues), then upload the original through the
   attachments pipeline (`{table: "script_versions", recordId: versionId, field:
   "source_file"}`) and `update script_versions {attachment_id}`. A failed upload leaves
-  the version without its original ("Attach original…" / "Retry with a file…").
+  the version without its original ("Attach original…" / "Retry" with the kept file /
+  "Retry with a file…").
 - **Reader** (`Reader.tsx`, `ScriptBlocks.tsx`): pages virtualized (react-virtual), each
   a grid of gutter (page label) | text column (~70ch) | margin. Blocks render by kind;
   each is `[data-block=<i>]` with its text alone in `[data-text]` (selection offsets rely
@@ -1258,7 +1266,8 @@ position is kept outside React.
   anchor state `manual`; for a Line cue, "Update trigger text to the new line" (on by
   default when the quote changed) also writes the new quote to `trigger_value`; Cut → cue status "Cut" (seeded by DO migration `0006_script`)
   and its anchor deleted; Skip → the cue is left unanchored (a guessed anchor becomes
-  `missing` with `block: null`; Accept is how to keep a guess). Cues still without a placed anchor are the reader's **Unplaced** tray; the cue
+  `missing` with `block: null` and gets its previous version's quote and context back; Accept
+  is how to keep a guess). Cues still without a placed anchor are the reader's **Unplaced** tray; the cue
   list's number cell warns about `changed` / `missing` anchors (`anchorWarnings`, a
   **dashed** underline: `CellDecoration.warningStyle`, unlike the wavy duplicate warning).
   **Several people at once**: the list re-checks every pending item against the live
@@ -1281,12 +1290,14 @@ position is kept outside React.
   same label → Replace; combined incoming "45-46" → replaces 45 and 46 (`labelRange`: two
   numbers, second ≤ 4 more); a number a combined base page covers ("68" vs "68-69") →
   replaces it (warning when the new pages don't cover its whole range); else Insert after
-  the greatest label below it (`compareLabels`); no label / nothing below → "choose".
+  the greatest label below it (`compareLabels`); no label / nothing below / a label
+  (or insertion point) several base pages share → "choose"; pages with `printed: false` are
+  never matched.
   `checkPlan` blocks Apply on rows to choose, two active rows with the same label, a page
   replaced and removed, nothing to do. `mergeOrder`: base pages in order, replacements at
   their first target, inserts after their page (-1 = first), rows sharing a place in label
   order, removals dropped. Version label default `Pages 138, 139a, 140 (removed 45)`
-  (`defaultVersionLabel`, editable). **Preview** fetches the current original
+  (`defaultVersionLabel`, editable; lists shortened to fit `MAX_LABEL_LENGTH`, 100). **Preview** fetches the current original
   (`attachmentUrl`), merges with pdf-lib `copyPages` (`merge.ts`, `mergePdf`), and runs the
   normal `extractPdf` over the **whole merged PDF** (so running headers / labels come out as
   for a full import; a single replacement page's own header only strips this way), with
@@ -1295,7 +1306,8 @@ position is kept outside React.
   `source.importVersion({…, baseVersionId: current})`, upload the merged PDF as the
   version's `source_file` ("<original stem> (<label>).pdf") and set `attachment_id`, then
   `onImported` (report, Resolve). No server change. The panel is keyed by the current
-  version (a newer import meanwhile resets it). Tests: `addPages/plan.test.ts`,
+  version (someone else's import meanwhile resets it), but stays on its base during its own
+  import (`onImporting`). Tests: `addPages/plan.test.ts`,
   `merge.test.ts` (pdf-lib base + packets through the real extractor),
   `e2e/script-add-pages.spec.ts`.
 - **Revised marks**: `useRevisedPages(text, prevVersionId, label)` (`data.ts`): pages
@@ -1375,7 +1387,8 @@ position is kept outside React.
   `PdfCallingScript.tsx` (lazy), one sheet per PDF page: the page rendered at 2.5× to a
   PNG (one at a time, `data-ready` on `print-pdf` when all are done) inside an SVG in
   points with the same `MarkShapes` and the margin numbers/labels as vector; running
-  header/footer and "Page N of M" from `PrintShell`.
+  header/footer and "Page N of M" from `PrintShell`. Cues whose line isn't on any PDF page
+  are listed on a last sheet (`print-pdf-unlocated`).
 - **Print view** (`PrintTable.tsx`), `/shows/:id/print/<tab>?view=<id>`: `TablePrintRoute`
   renders the tab's own component inside `PrintModeContext`; `TableGrid` and `CueGrid`
   build their saved view as usual (`useViewConfig`, which now also returns `viewId`) and
@@ -1445,7 +1458,8 @@ position is kept outside React.
   `requireMembership` then sets role `viewer` and `c.var.share` (a `ShareScope`) and a
   stand-in `c.var.user` (`share:<linkId>`). A member's own session wins over a share
   cookie; a signed-in non-member with one is a share viewer. `shareResourceGuard` 404s
-  files not on rows of the link's table and script text for non-calling-script links.
+  files not on rows of the link's table, files in custom attachment fields
+  (`attachmentInScope`; also kept out of the snapshot and ops), and script text for non-calling-script links.
 - **Scope** (`shareScope` in `src/shared/share.ts`, applied by `src/worker/share-filter.ts`
   in the ShowDO): the link's table plus the tables its grid labels links from (`RELATED`:
   cues → scenes, content, content_versions, persons; never notes unless the link is for
@@ -1506,7 +1520,9 @@ position is kept outside React.
   `email-change:user:<id>` (every confirmation email counts: 5/h, 20/day). Over a limit: 429 + `Retry-After` (seconds until the window has
   room) and a message that says nothing about the account. The IP is
   `CF-Connecting-IP` ("unknown" locally, so tests set it). Every function takes `now`, so
-  tests move time by passing it (or by aging rows).
+  tests move time by passing it (or by aging rows). IPv6 is keyed by its /64
+  (`rateLimitIp`). **Password checks use `takeAttempt`**: it counts the attempt first and
+  `release`s it on success, so a burst of parallel guesses can't outrun the limit.
 - **Sessions** slide: 30 days (`SESSION_TTL_MS`), and a session used more than a day after
   its last extension gets 30 fresh days and a re-sent cookie (`sessionOf` in
   `auth/middleware.ts`, `maybeExtendSession`). `POST /api/auth/logout-all` deletes every
@@ -1536,7 +1552,8 @@ position is kept outside React.
   with `kind` "reset" and `user_id`; plain invites have kind "signup", email changes
   "email"; none can be used as another kind), `GET/POST /api/password-resets/:token` (sets the password, signs
   out everywhere, signs in, clears the login lock). Page: `pages/ResetPasswordPage.tsx`;
-  the form is on the Shows page for admins.
+  the form is on the Shows page for admins. **A new password, reset or changed, ends the
+  account's other reset links and its pending email change** (`revokeAccountLinks`).
 - **Invites** (`routes/invites.ts`) carry a show (`show_id` + `role`) or a team (`team_id`
   + `team_role`), never both (400), or neither (an admin's plain sign-up). `POST
   /api/invites {email, showId?, role?, teamId?, teamRole?}` → `{id, email, path,
@@ -1685,6 +1702,8 @@ position is kept outside React.
   `StaleBuildBanner` prompt instead). Anything a reload would lose registers with
   `staleBuild.trackUnsavedWork({busy, subscribe})` and holds the reload until it settles:
   the show store (`hasUnsent()`: batches the server hasn't answered) and the upload queue.
+  The same work makes closing or reloading the page ask first (`beforeunload`); the app's
+  own reloads never ask. A show you leave still sends its queued batches.
   Add new in-flight work there. `RouteError` also replaces React Router's raw
   "Unexpected Application Error" for any other route error. e2e: `e2e/stale-build.spec.ts`
   (404s the PDF reader chunk with `page.route`).
@@ -1701,8 +1720,9 @@ position is kept outside React.
   e2e build runs with it**: a new inline script, eval, or a third-party origin will show up
   as a failing test (`e2e/security.spec.ts` collects `securitypolicyviolation` events).
   pdf.js runs under it (its worker is a same-origin chunk).
-- **Logs**: log through `logError` / `redactTokens` (`security.ts`): share tokens in
-  `/s/<token>` and `/api/share/<token>` become `[token]`. Production has invocation logs
+- **Logs**: log through `logError` / `redactTokens` (`security.ts`): the token in share,
+  invite, reset and confirm-email links (page and API paths) becomes `[token]`; a new kind
+  of token link must be added there. Production has invocation logs
   off (they record URLs) and a 0.1 head sampling rate.
 - **wrangler commands** other than `wrangler deploy` take `--config wrangler.jsonc`: a build
   writes `.wrangler/deploy/config.json`, redirecting wrangler to `dist/`.
@@ -1774,7 +1794,7 @@ position is kept outside React.
   custom table deletes its rows (ref cascade), its fields, the link fields elsewhere that
   target it (the confirm names them), and its views (even the last shared one).
 - **Sensitive** text fields (`options.sensitive`, e.g. imported passwords): masked in the
-  grid (`Column.masked`: dots) and the row panel (a **Reveal** button, `MaskedField`),
+  grid and in print (`Column.masked`: dots; `printValue`) and the row panel (a **Reveal** button, `MaskedField`),
   logged in history as `"(hidden)"` (`HIDDEN_VALUE`; create/delete rows are redacted
   too). A value written while the field was sensitive **stays hidden** after the flag is
   removed: the engine checks the record/field's last logged write (`wasHidden`) and logs
@@ -1926,7 +1946,8 @@ position is kept outside React.
   (every table) and **Move to scene…** (cues; moves them to the end of that scene in
   their order) open a dialog: a field (editable on all the rows; no files or formulas) and
   a value (the row panel's editors); Apply sends one batch of the tab's own edit ops; the
-  toast's **Undo** writes each row's previous value back. (The grid's own undo covers
+  toast's **Undo** writes each row's previous value back (and puts cues moved to another
+  scene back in their old place). (The grid's own undo covers
   cell edits only.)
 - **Multi-select + selection bar** (`shared/SelectionBar.tsx`, every grid tab via
   `TableGrid` and `CueGrid`; not the gallery layout). Selecting rows: click a cell, then
@@ -1949,20 +1970,22 @@ position is kept outside React.
   **Undoable deletes (every grid tab)**: `shared/deleteWithUndo.ts` sends the delete with
   `store.mutateResolved` (resolves to the server's resolved ops: the cascade included),
   keeps `store.getState()` from just before, and toasts "Deleted N cues." with Undo (8 s),
-  which sends `deleteRestoreOps(before, resolved, exists)` (`shared/restore.ts`, pure):
+  which sends `deleteRestoreOps(before, resolved, live)` (`shared/restore.ts`, pure):
   (1) creates every deleted row (cascaded ones too: content versions, cue anchors,
   attachments via `attachmentRestoreOps`) under its old id with its stored fields; ordered
   tables in their old order next to the nearest old neighbour still there; non-ordered ones
   in reverse delete order (the engine deletes dependants before parents); (2) updates:
   refs to rows restored later in the batch and every row's `custom` (link values) are
   deferred to here, then the fields the cascade cleared on surviving rows (scene_id,
-  creator_id, rendered_by, parent_id, custom link lists) get their old values; (3) links
+  creator_id, rendered_by, parent_id) get their old values if they're still as the delete
+  left them, and restored ids join custom link lists as they are now; (3) links
   at their old positions, ascending (link inserts and shifts, so chip order comes back).
   Built at Undo time: rows/targets someone else deleted meanwhile are left out (refs set
   null) instead of failing the batch. **The engine restores `created_at`/`created_by`**
   (and a Done note's `completed_*`) when a create reuses an id whose last `changes` entry
   is its delete (`deletedRow`: the server's own log, never client data), so a restored
-  note keeps its author and sorts where it was; `updated_*` and `order_key` are new.
+  note keeps its author and sorts where it was (for commenters and viewers only when the
+  deleted row was their own); `updated_*` and `order_key` are new.
   The grid gets `deleteUndoable` (no "can't be undone") and `rowNoun` ("Delete 3 cues",
   same words as the bar). `TableConfig.restoreOps` is gone; the note card's × keeps its
   own `noteRestoreOps`. Not restored: an attachment whose R2 file was purged (a day

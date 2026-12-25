@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   actionText,
   type BasePage,
+  basePageOption,
   buildPlan,
   checkPlan,
   defaultVersionLabel,
@@ -144,5 +145,45 @@ describe("Add pages: plan", () => {
     expect(defaultVersionLabel(B, { rows: [], removed: [at("14")] })).toBe("Removed 14");
     const many = buildPlan(B, incoming(["141", "142", "143", "144", "145", "146", "147"]));
     expect(defaultVersionLabel(B, many)).toBe("Pages 141, 142, 143, 144, 145 +2 more");
+  });
+
+  it("pages with no printed label aren't mistaken for the page with that number", () => {
+    // Three front pages without labels, then printed pages 1-8.
+    const front = [1, 2, 3].map((n, index) => ({ index, label: `${n}`, printed: false as const }));
+    const body = base(["1", "2", "3", "4", "5", "6", "7", "8"]).map((p) => ({
+      ...p,
+      index: p.index + 3,
+    }));
+    const b: BasePage[] = [...front, ...body];
+    const plan = buildPlan(b, incoming(["3", "3a"]));
+    expect(plan.rows.map((r) => r.action)).toEqual([
+      { kind: "replace", targets: [5] },
+      { kind: "insert", after: 5 },
+    ]);
+    expect(actionText(b, { kind: "replace", targets: [2] })).toBe("Replace PDF page 3");
+
+    // A text stored before that was recorded: which "3" is meant can't be told.
+    const old = b.map(({ index, label }) => ({ index, label }));
+    const rows = buildPlan(old, incoming(["3", "3a", "3-4", "7"])).rows;
+    expect(rows.map((r) => r.action.kind)).toEqual(["choose", "choose", "choose", "replace"]);
+    expect(rows[0]?.why).toBe("2 pages are labelled 3: choose where it goes.");
+    expect(basePageOption(old, old[2] as BasePage)).toBe("3 (PDF page 3)");
+    expect(basePageOption(old, old[9] as BasePage)).toBe("7");
+  });
+
+  it("shortens the suggested label to what the server takes", () => {
+    const b = base(Array.from({ length: 60 }, (_, i) => `${i + 100}`));
+    const removed = Array.from({ length: 40 }, (_, i) => i);
+    expect(defaultVersionLabel(b, { rows: [], removed })).toBe(
+      "Removed 100, 101, 102, 103, 104 +35 more",
+    );
+    const long = base(Array.from({ length: 60 }, (_, i) => `ACT-ONE-SCENE-1-${i + 100}`));
+    const plan: Plan = {
+      ...buildPlan(long, incoming(long.slice(40, 50).map((p) => p.label))),
+      removed,
+    };
+    const label = defaultVersionLabel(long, plan);
+    expect(label.length).toBeLessThanOrEqual(100);
+    expect(label).toMatch(/^Pages .* \+\d+ more \(removed .* \+\d+ more\)$/);
   });
 });

@@ -305,7 +305,7 @@ describe("views: config validation against the table", () => {
     expect(saved.filters).toEqual([{ key: "status", op: "is", value: "Cued" }]);
   });
 
-  it("refuses unknown fields, wrong operators and values, bad grouping/sorts/frozen", async () => {
+  it("refuses unknown fields, wrong operators and values, bad grouping/sorts; caps frozen", async () => {
     const stub = await freshShow();
     const id = newId();
     ok(await stub.mutate(editor, [createView(id, {})]));
@@ -347,15 +347,19 @@ describe("views: config validation against the table", () => {
         error: expect.stringMatching(error),
       });
     }
-    // People have 6 columns: 7 frozen is too many.
-    expect(
+    // People have 6 columns: 7 frozen is lowered to that.
+    const people = newId();
+    ok(
       await stub.mutate(editor, [
-        createView(newId(), {
+        createView(people, {
           table: "persons",
           config: { ...defaultViewConfig("persons"), frozenCount: 7 },
         }),
       ]),
-    ).toMatchObject({ ok: false, status: 400, error: expect.stringMatching(/frozenCount/) });
+    );
+    expect((await views(stub)).find((v) => v.id === people)?.config).toMatchObject({
+      frozenCount: 6,
+    });
     // Extra fields can be filtered and colored by; incomplete filters are fine.
     ok(
       await bad({
@@ -532,5 +536,30 @@ describe("views: personal views are private", () => {
     expect((await stub.history({ table: "views" }, "u-a")).some((h) => h.recordId === id2)).toBe(
       true,
     );
+  });
+
+  it("whoever deletes a custom field isn't answered with others' views that used it", async () => {
+    const stub = await freshShow();
+    const [f, theirs, shared, mine] = [newId(), newId(), newId(), newId()];
+    const fields = { table: "cues", key: "mood", label: "Mood", type: "text", options: {} };
+    ok(await stub.mutate(editor, [{ op: "create", table: "custom_fields", id: f, fields }]));
+    const uses = config({ filters: [{ key: "custom.mood", op: "is", value: "wet" }] });
+    ok(
+      await stub.mutate(viewer, [
+        createView(theirs, { owner_user_id: viewer.userId, config: uses }),
+      ]),
+    );
+    ok(
+      await stub.mutate(editor, [
+        createView(shared, { config: uses }),
+        createView(mine, { owner_user_id: editor.userId, config: uses }),
+      ]),
+    );
+    const res = ok(await stub.mutate(editor, [{ op: "delete", table: "custom_fields", id: f }]));
+    expect(res.ops.map((o) => "id" in o && o.id).sort()).toEqual([f, shared, mine].sort());
+    // Their view was changed all the same, and the version covers it.
+    const row = (await views(stub)).find((v) => v.id === theirs);
+    expect(row?.config).toMatchObject({ filters: [] });
+    expect(res.version).toBe((await snapshot(stub)).version);
   });
 });

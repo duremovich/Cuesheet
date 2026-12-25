@@ -197,7 +197,7 @@ export function AccountPage({ user }: { user: UserDTO }) {
               text="Sign out on every device and browser, this one included?"
               confirmLabel="Sign out everywhere"
               onCancel={() => setSigningOut(false)}
-              onConfirm={() => void signOutAll()}
+              onConfirm={() => void run(signOutAll)}
             />
           )}
           {changing && <ChangePasswordDialog onClose={() => setChanging(false)} />}

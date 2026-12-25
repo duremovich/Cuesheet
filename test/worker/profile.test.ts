@@ -416,4 +416,33 @@ describe("changing the login email", () => {
       resend.restore();
     }
   });
+
+  it("a new password ends a pending email change and older reset links", async () => {
+    const admin = await loginAdmin();
+    const u = await newUser(admin, "Taken over");
+    const resetLink = async () => {
+      const res = await post("/api/admin/password-resets", { email: u.email }, admin);
+      return ((await res.json()) as { path: string }).path.split("/").at(-1) as string;
+    };
+    const reset = (token: string) =>
+      post(`/api/password-resets/${token}`, { password: "a-brand-new-pw" });
+    // Someone with the old password asks for the login email to move to their address.
+    const { token } = await requestChange(u.cookie, freshEmail("thief"));
+    const older = await resetLink();
+    const used = await reset(await resetLink());
+    expect(used.status).toBe(200);
+    expect((await confirm(token)).status).toBe(404);
+    expect((await reset(older)).status).toBe(404);
+
+    // The same when the owner changes the password themselves.
+    const v = await newUser(admin, "Careful");
+    const pending = await requestChange(v.cookie, freshEmail("other"));
+    const changed = await post(
+      "/api/auth/password",
+      { currentPassword: PASSWORD, newPassword: "a-brand-new-pw" },
+      v.cookie,
+    );
+    expect(changed.status).toBe(200);
+    expect((await confirm(pending.token)).status).toBe(404);
+  });
 });

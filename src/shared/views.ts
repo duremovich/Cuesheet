@@ -549,9 +549,9 @@ const DATE_OPS: ReadonlySet<FilterOp> = new Set(["before", "after"]);
 /**
  * The server's check of a view config for `table`: structurally valid (`viewConfigError`),
  * then every field key known to the table, operators allowed for the field's kind, values
- * shaped for their operator, groupable group fields, no duplicate sort keys, frozenCount
- * within the columns. Returns a config rebuilt from the known keys only (anything else is
- * dropped), or the first error.
+ * shaped for their operator, groupable group fields, no duplicate sort keys. Returns a
+ * config rebuilt from the known keys only (anything else is dropped), or the first error.
+ * `frozenCount` is lowered to the column count: deleting a custom field may leave it above.
  */
 export function sanitizeViewConfig(
   table: ViewTable,
@@ -614,9 +614,6 @@ export function sanitizeViewConfig(
   for (const f of c.fields) {
     if (!isColumn(f.key)) return { error: `config.fields: ${table} has no column "${f.key}"` };
   }
-  if (c.frozenCount > Math.max(columnCount, 1)) {
-    return { error: `config.frozenCount is more than the ${columnCount} columns` };
-  }
   const colorRules: ColorRule[] = [];
   for (const [i, r] of c.colorRules.entries()) {
     const when: Filter[] = [];
@@ -653,7 +650,7 @@ export function sanitizeViewConfig(
         ...(f.hidden !== undefined ? { hidden: f.hidden } : {}),
       })),
       rowHeight: c.rowHeight,
-      frozenCount: c.frozenCount,
+      frozenCount: Math.min(c.frozenCount, Math.max(columnCount, 1)),
       colorRules,
       ...(c.forkedFrom !== undefined ? { forkedFrom: c.forkedFrom } : {}),
       ...(c.layout === "gallery" ? { layout: "gallery" as const } : {}),

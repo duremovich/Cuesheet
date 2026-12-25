@@ -220,6 +220,17 @@ describe("selectionSpan", () => {
     expect(span && spanAnchor(text, span).quote).toBe("case up, we are nearly");
   });
 
+  it("a whole line, its end at the start of the next line or page, keeps its last words", () => {
+    const geom = pages[0]?.geom as PdfPageData["geom"];
+    const idx = pageGlyphIndex(map, 1, geom);
+    const first = find(1, "Keep your head");
+    const last = find(1, "we are nearly");
+    const one = selectionSpan(text, idx, first, { item: last.item, ch: 0 });
+    expect(one && spanAnchor(text, one).quote).toBe("Keep your head down and your case up,");
+    const toEnd = selectionSpan(text, idx, last, { item: geom.items.length, ch: 0 });
+    expect(toEnd && spanAnchor(text, toEnd).quote).toBe("we are nearly at the train.");
+  });
+
   it("snaps a selection starting on the page number onto the script text", () => {
     const idx = pageGlyphIndex(map, 2, pages[1]?.geom as PdfPageData["geom"]);
     const label = find(2, "13");

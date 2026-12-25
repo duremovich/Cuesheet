@@ -71,11 +71,15 @@ export function baseSecurityHeaders(headers: Headers, https: boolean): void {
 let cached: { html: string; host: string; csp: string } | null = null;
 
 /**
- * Secrets that travel in URLs (share tokens) must not reach logs: `/s/<token>` and
- * `/api/share/<token>` become `[token]` in anything the Worker logs.
+ * Secrets that travel in URLs must not reach logs: the token of share, invite, password
+ * reset and email-change links (the page's path and its API route) becomes `[token]` in
+ * anything the Worker logs.
  */
 export function redactTokens(text: string): string {
-  return text.replace(/(\/s\/|\/api\/share\/)[A-Za-z0-9_%-]+/g, "$1[token]");
+  return text.replace(
+    /(\/(?:s|share|invite|invites|reset|password-resets|confirm-email|email-changes)\/)[A-Za-z0-9_%-]+/g,
+    "$1[token]",
+  );
 }
 
 /** `console.error` with share tokens redacted from every string argument. */

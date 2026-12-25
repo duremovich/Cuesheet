@@ -17,6 +17,8 @@ export interface ToastOptions {
   actions?: ToastAction[];
   /** Milliseconds before it goes away (default: 3.5 s info, 7 s error, 8 s with actions). */
   duration?: number;
+  /** Take the place of an earlier toast with the same message even if that one has buttons. */
+  replace?: boolean;
 }
 
 export interface ToastItem {
@@ -42,8 +44,11 @@ export function useToasts() {
       const id = next.current++;
       const actions = [...(opts.action ? [opts.action] : []), ...(opts.actions ?? [])];
       const item: ToastItem = { id, message, kind, actions };
-      // The same message twice in a row replaces the first (e.g. repeated failures).
-      setItems((list) => [...list.filter((t) => t.message !== message), item].slice(-4));
+      // The same message again replaces the first (e.g. repeated failures), unless that one
+      // has buttons: its Undo is for another change ("Deleted 1 cue." twice).
+      const replaced = (t: ToastItem) =>
+        t.message === message && (t.actions.length === 0 || !!opts.replace);
+      setItems((list) => [...list.filter((t) => !replaced(t)), item].slice(-4));
       const timer = window.setTimeout(
         () => {
           timers.current.delete(timer);

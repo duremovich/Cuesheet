@@ -519,6 +519,37 @@ describe("custom tables", () => {
     });
   });
 
+  it("a deleted field leaves a view that froze every column, which stays savable", async () => {
+    const stub = await freshShow();
+    const [t, v, f] = [newId(), newId(), newId()];
+    const ref = customTableRef(t);
+    const config = {
+      filters: [{ key: "custom.c", op: "is", value: "x" }],
+      filterMode: "and",
+      sorts: [],
+      sortMode: "none",
+      group: { key: null },
+      fields: [],
+      rowHeight: "auto",
+      frozenCount: 3,
+      colorRules: [],
+    };
+    ok(
+      await stub.mutate(ctx(), [
+        { op: "create", table: "custom_tables", id: t, fields: { label: "Gear" } },
+        field(ref, "a", "text"),
+        field(ref, "b", "text"),
+        field(ref, "c", "text", {}, f),
+        { op: "create", table: "views", id: v, fields: { table: ref, name: "All", config } },
+      ]),
+    );
+    ok(await stub.mutate(ctx(), [{ op: "delete", table: "custom_fields", id: f }]));
+    const stored = (await snapshot(stub)).tables.views.find((x) => x.id === v)?.config;
+    expect(stored).toMatchObject({ filters: [], frozenCount: 2 });
+    // Saving it from a tab that still has the old config works too.
+    ok(await stub.mutate(ctx(), [{ op: "update", table: "views", id: v, fields: { config } }]));
+  });
+
   it("views can't name a custom table that doesn't exist", async () => {
     const stub = await freshShow();
     fail(
@@ -853,6 +884,42 @@ describe("custom fields: changes that rewrite values and views", () => {
     const text = JSON.stringify(history);
     expect(text).not.toContain("1234");
     expect(text).toContain("5678");
+  });
+
+  it("so do values the row was created with (imported passwords)", async () => {
+    const stub = await freshShow();
+    const [cue, gone, f] = [newId(), newId(), newId()];
+    const make = (id: string, pin: string): AnyOp => ({
+      op: "create",
+      table: "cues",
+      id,
+      fields: { custom: { pin } },
+    });
+    ok(
+      await stub.mutate(ctx(), [
+        field("cues", "pin", "text", { sensitive: true }, f),
+        make(cue, "1234"),
+        make(gone, "4321"),
+      ]),
+    );
+    ok(
+      await stub.mutate(ctx(), [
+        { op: "update", table: "custom_fields", id: f, fields: { options: {} } },
+      ]),
+    );
+    ok(
+      await stub.mutate(ctx(), [
+        setCustom("cues", cue, { pin: "5678" }),
+        { op: "delete", table: "cues", id: gone },
+        make(gone, "4321"), // Undo
+      ]),
+    );
+    ok(await stub.mutate(ctx(), [setCustom("cues", cue, { pin: "9999" })]));
+    const text = JSON.stringify(await stub.history({ table: "cues" }));
+    expect(text).not.toContain("1234");
+    expect(text).not.toContain("4321");
+    // Written after the flag went: logged as usual.
+    expect(text.match(/5678/g)).toHaveLength(2);
   });
 });
 

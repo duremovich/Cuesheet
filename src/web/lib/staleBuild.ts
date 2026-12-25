@@ -15,6 +15,8 @@
 //   its preload helper; `installStaleBuildRecovery` in main.tsx) and the router's error
 //   element (`RouteError`), which sees a React.lazy / route `lazy` failure as a render error.
 //   Both fire for the same failure; the second call is a no-op.
+// - The same registered work makes closing or reloading the page yourself ask first
+//   (`beforeunload`); the reloads made here never ask.
 
 export type StaleState = "ok" | "waiting" | "reloading" | "prompt";
 
@@ -50,6 +52,8 @@ export class StaleBuild {
   private readonly listeners = new Set<() => void>();
   private readonly work = new Set<UnsavedWork>();
   private unwatch: (() => void)[] = [];
+  /** We asked for this reload ourselves: no "leave the page?" question. */
+  private leaving = false;
 
   constructor(private readonly env: StaleBuildEnv) {}
 
@@ -99,8 +103,16 @@ export class StaleBuild {
 
   /** The user's "Reload" button: reload regardless of the guard. */
   reloadByUser(): void {
+    this.leaving = true;
     this.env.reload();
   }
+
+  /** `beforeunload`: the browser asks before leaving while there's unsaved work. */
+  onBeforeUnload = (e: Event): void => {
+    if (this.leaving || !this.hasUnsavedWork()) return;
+    e.preventDefault();
+    (e as BeforeUnloadEvent).returnValue = true; // older browsers
+  };
 
   private check = (): void => {
     if (this.state === "waiting" && !this.hasUnsavedWork()) this.reloadNow();
@@ -113,6 +125,7 @@ export class StaleBuild {
     } catch {
       return this.set("prompt"); // can't record it: a reload could loop
     }
+    this.leaving = true;
     this.set("reloading");
     this.env.reload();
     return this.state;
@@ -140,9 +153,10 @@ export const staleBuild = new StaleBuild({
   storage: browserStorage,
 });
 
-/** Listen for Vite's preload failures (main.tsx, once). */
+/** Listen for Vite's preload failures, and for the page closing (main.tsx, once). */
 export function installStaleBuildRecovery(target: Window = window): void {
   target.addEventListener("vite:preloadError", () => {
     staleBuild.recover();
   });
+  target.addEventListener("beforeunload", staleBuild.onBeforeUnload);
 }

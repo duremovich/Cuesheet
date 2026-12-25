@@ -6,8 +6,9 @@
 //   of the user's sessions and closes all of their show sockets.
 // - Password change (current + new, ≥ 10 characters) signs out the user's other sessions.
 // - Admins make one-time reset links (`/reset/<token>`, a day), stored in `invites` with
-//   kind "reset"; completing one sets the password and signs out everywhere else.
-import { and, eq, gt, isNull } from "drizzle-orm";
+//   kind "reset"; completing one sets the password and signs out everywhere else. Any new
+//   password also ends the account's other reset links and a pending login-email change.
+import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import type {
   ChangePasswordRequest,
@@ -26,6 +27,7 @@ import {
   loginLimits,
   recordFailure,
   retryAfter,
+  takeAttempt,
   tooMany,
 } from "../auth/rate-limit";
 import {
@@ -73,8 +75,28 @@ function openReset(id: string) {
     eq(schema.invites.id, id),
     eq(schema.invites.kind, "reset"),
     isNull(schema.invites.acceptedAt),
+    isNull(schema.invites.revokedAt),
     gt(schema.invites.expiresAt, Date.now()),
   );
+}
+
+/**
+ * A new password ends every link made under the old one: other reset links and a pending
+ * login-email change (someone who knew the old password could have asked for it).
+ */
+async function revokeAccountLinks(db: D1Db, userId: string): Promise<void> {
+  const inv = schema.invites;
+  await db
+    .update(inv)
+    .set({ revokedAt: Date.now() })
+    .where(
+      and(
+        eq(inv.userId, userId),
+        inArray(inv.kind, ["reset", "email"]),
+        isNull(inv.acceptedAt),
+        isNull(inv.revokedAt),
+      ),
+    );
 }
 
 export const authRoutes = new Hono<AppEnv>()
@@ -87,8 +109,9 @@ export const authRoutes = new Hono<AppEnv>()
     const now = Date.now();
     const keys = loginLimits(email, clientIp(c));
     const emailIpKey = keys[0] as string;
-    const wait = await retryAfter(c.env.DB, keys, now);
-    if (wait > 0) return tooMany(c, wait);
+    // Counted as a failure up front (a burst can't outrun the limit), released on success.
+    const attempt = await takeAttempt(c.env.DB, keys, now);
+    if (attempt.wait > 0) return tooMany(c, attempt.wait);
 
     const user = await c.var.db
       .select()
@@ -98,14 +121,13 @@ export const authRoutes = new Hono<AppEnv>()
     if (!user) {
       dummyHash ??= hashPassword("not-a-real-password");
       await verifyPassword(password, await dummyHash);
-      await recordFailure(c.env.DB, keys, now);
       return c.json({ error: WRONG_LOGIN }, 401);
     }
     if (!(await verifyPassword(password, user.passwordHash))) {
-      await recordFailure(c.env.DB, keys, now);
       return c.json({ error: WRONG_LOGIN }, 401);
     }
     // A typo or two before getting it right shouldn't count against the account later.
+    await attempt.release();
     await clearKey(c.env.DB, emailIpKey);
     if (needsRehash(user.passwordHash)) {
       // Upgrade to the current hashing parameters while we have the plaintext.
@@ -148,21 +170,22 @@ export const authRoutes = new Hono<AppEnv>()
     }
     const now = Date.now();
     const keys = [`password:user:${c.var.user.id}`];
-    const wait = await retryAfter(c.env.DB, keys, now);
-    if (wait > 0) return tooMany(c, wait);
+    const attempt = await takeAttempt(c.env.DB, keys, now);
+    if (attempt.wait > 0) return tooMany(c, attempt.wait);
     const row = await c.var.db
       .select({ hash: schema.users.passwordHash })
       .from(schema.users)
       .where(eq(schema.users.id, c.var.user.id))
       .get();
     if (!row || !(await verifyPassword(current, row.hash))) {
-      await recordFailure(c.env.DB, keys, now);
       return c.json({ error: "The current password is wrong" }, 400);
     }
+    await attempt.release();
     await c.var.db
       .update(schema.users)
       .set({ passwordHash: await hashPassword(next) })
       .where(eq(schema.users.id, c.var.user.id));
+    await revokeAccountLinks(c.var.db, c.var.user.id);
     // Everyone else holding a session of this account is signed out; this browser stays.
     const keep = await sha256Hex(c.var.sessionToken);
     const ended = await deleteUserSessions(c.var.db, c.var.user.id, keep);
@@ -247,6 +270,7 @@ export const authRoutes = new Hono<AppEnv>()
       await recordFailure(c.env.DB, keys, now);
       return c.json({ error: BAD_RESET }, 404);
     }
+    await revokeAccountLinks(c.var.db, user.id);
     await deleteUserSessions(c.var.db, user.id);
     await disconnectUser(c.env, c.var.db, user.id);
     // (No LIKE: D1 caps LIKE patterns at 50 bytes, shorter than a long email's key.)

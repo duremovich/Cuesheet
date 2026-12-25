@@ -273,6 +273,126 @@ describe("script versions", () => {
     expect(pageOf(qSue as string)).toBe("1");
   });
 
+  it("an import that fails on the way gives its storage back and leaves no text", async () => {
+    const { admin, showId } = await setup();
+    const used = async () =>
+      (
+        await env.DB.prepare("SELECT storage_bytes AS n FROM shows WHERE id = ?")
+          .bind(showId)
+          .first<{ n: number }>()
+      )?.n;
+    const stored = async () =>
+      (await env.FILES.list({ prefix: `shows/${showId}/script/` })).objects.length;
+    const before = await used();
+    const { FILES, SHOW } = env;
+    const with_ = <T extends object>(target: T, over: Partial<Record<keyof T, unknown>>): T =>
+      new Proxy(target, {
+        get: (t, k) => {
+          if (k in over) return over[k as keyof T];
+          const v = Reflect.get(t, k, t) as unknown;
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const boom = async () => {
+      throw new Error("boom");
+    };
+    const body = { label: "v1", text: scriptText(LINES), versionId: newId() };
+    try {
+      env.FILES = with_(FILES, { put: boom });
+      expect((await importVersion(showId, admin, body)).status).toBe(500);
+      env.FILES = FILES;
+      expect([await used(), await stored()]).toEqual([before, 0]);
+
+      env.SHOW = with_(SHOW, {
+        get: (id: DurableObjectId) =>
+          new Proxy(SHOW.get(id), {
+            get: (t, k) => (k === "mutateScript" ? boom : Reflect.get(t, k)),
+          }),
+      });
+      expect((await importVersion(showId, admin, body)).status).toBe(500);
+    } finally {
+      env.FILES = FILES;
+      env.SHOW = SHOW;
+    }
+    expect([await used(), await stored()]).toEqual([before, 0]);
+    expect((await importVersion(showId, admin, body)).status).toBe(201);
+  });
+
+  it("an import whose answer is lost after it went through keeps its text", async () => {
+    const { admin, showId } = await setup();
+    const { SHOW } = env;
+    const versionId = newId();
+    try {
+      env.SHOW = new Proxy(SHOW, {
+        get: (t, k) =>
+          k === "get"
+            ? (id: DurableObjectId) => {
+                const real = SHOW.get(id);
+                return new Proxy(real, {
+                  get: (o, m) =>
+                    m === "mutateScript"
+                      ? async (...a: Parameters<typeof real.mutateScript>) => {
+                          await real.mutateScript(...a);
+                          throw new Error("connection lost");
+                        }
+                      : Reflect.get(o, m),
+                });
+              }
+            : (Reflect.get(t, k, t) as (...a: unknown[]) => unknown).bind(t),
+      });
+      const text = scriptText(LINES);
+      expect((await importVersion(showId, admin, { label: "v1", text, versionId })).status).toBe(
+        500,
+      );
+    } finally {
+      env.SHOW = SHOW;
+    }
+    const got = await api(`/api/shows/${showId}/script/versions/${versionId}/text`, {
+      cookie: admin,
+    });
+    expect(got.status).toBe(200);
+    await got.arrayBuffer();
+  });
+
+  it("a guess nobody resolved, or one skipped, stays flagged on the version after", async () => {
+    const { admin, showId } = await setup();
+    const [guessed, skipped] = await createCues(showId, admin, 2);
+    const v1Text = scriptText(LINES);
+    const imp = async (label: string, text: ScriptText) =>
+      (await (
+        await importVersion(showId, admin, { label, text })
+      ).json()) as CreateScriptVersionResponse;
+    const v1 = await imp("v1", v1Text);
+    await mutate(showId, admin, [
+      anchorOp(guessed as string, v1.versionId, v1Text, 3),
+      anchorOp(skipped as string, v1.versionId, v1Text, 5),
+    ]);
+    const l2 = [...LINES];
+    l2[3] = "(Something else entirely happens here.)";
+    l2[5] = "(And this is no longer a spoken line.)";
+    const v2 = await imp("v2", scriptText(l2));
+    expect(v2.results.map((r) => r.state)).toEqual(["changed", "changed"]);
+    // Skip, as an older client sent it: the row still holds the guess's own text.
+    const row = (await snapshot(showId, admin)).tables.cue_anchors.find(
+      (a) => a.cue_id === skipped && a.script_version_id === v2.versionId,
+    );
+    const skip = await mutate(showId, admin, [
+      {
+        op: "update",
+        table: "cue_anchors",
+        id: row?.id as string,
+        fields: { state: "missing", block: null, confidence: 0 },
+      },
+    ]);
+    expect(skip.status).toBe(200);
+    const v3 = await imp("v3", scriptText([...l2, "One more line at the end."]));
+    const by = new Map(v3.results.map((r) => [r.cueId, r]));
+    expect(by.get(guessed as string)).toMatchObject({ state: "changed", confidence: 0.5 });
+    expect(by.get(skipped as string)?.state).toBe("changed");
+    expect(by.get(skipped as string)?.confidence).toBeLessThanOrEqual(0.6);
+    expect(v3.stats).toMatchObject({ matched: 0, moved: 0, changed: 2 });
+  });
+
   it("re-runs re-anchoring from a chosen version, keeping manual anchors", async () => {
     const { admin, showId } = await setup();
     const v1Text = scriptText(LINES);
@@ -654,8 +774,8 @@ describe("cascades", () => {
       "cues",
     ]);
     const after = fromSnapshot(await snapshot(showId, admin));
-    const exists = (t: TableName, id: string) => (after.tables[t] as Map<string, unknown>).has(id);
-    const undo = await mutate(showId, admin, deleteRestoreOps(before, ops, exists));
+    const live = (t: TableName, id: string) => (after.tables[t] as Map<string, object>).get(id);
+    const undo = await mutate(showId, admin, deleteRestoreOps(before, ops, live));
     expect(undo.status, await undo.clone().text()).toBe(200);
     const snap = await snapshot(showId, admin);
     const strip = (rows: unknown[]) =>

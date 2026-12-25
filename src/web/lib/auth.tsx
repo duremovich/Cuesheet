@@ -30,11 +30,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    await api.logout().catch(() => undefined);
+    await endSession(api.logout);
     setUser(null);
   }, []);
 
   return <AuthContext value={{ user, setUser, logout }}>{children}</AuthContext>;
+}
+
+/**
+ * Ends a session on the server; already signed out (401) is fine. Any other failure throws:
+ * the cookie is still valid, so showing "signed out" would be a lie.
+ */
+export async function endSession(call: () => Promise<unknown>): Promise<void> {
+  try {
+    await call();
+  } catch (e) {
+    if (!(e instanceof UnauthorizedError)) throw e;
+  }
 }
 
 export function useAuth(): AuthState {

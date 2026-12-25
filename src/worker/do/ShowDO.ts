@@ -129,6 +129,22 @@ export type MutateResult =
   | ({ ok: true } & MutateResponse)
   | { ok: false; status: 400 | 403; error: string; opIndex?: number };
 
+/** Whose personal view an op is on, if it is on one. */
+const viewOwnerOf = (op: AnyResolvedOp, viewOwners: ReadonlyMap<string, string>) =>
+  "table" in op && op.table === "views" ? viewOwners.get(op.id) : undefined;
+
+/** A batch's ops as `userId` may see them: without the ones on others' personal views. */
+function opsFor(
+  userId: string | undefined,
+  ops: AnyResolvedOp[],
+  viewOwners: ReadonlyMap<string, string>,
+): AnyResolvedOp[] {
+  return ops.filter((op) => {
+    const owner = viewOwnerOf(op, viewOwners);
+    return owner === undefined || owner === userId;
+  });
+}
+
 /** An upload reserved by POST /attachments/upload-url, waiting for its PUT. */
 export interface PendingUpload {
   userId: string;
@@ -150,6 +166,7 @@ export type AttachmentInfo = Pick<
   | "id"
   | "table"
   | "record_id"
+  | "field"
   | "filename"
   | "content_type"
   | "size"
@@ -245,7 +262,9 @@ export class ShowDO extends DurableObject<Env> {
     }
     if (result.version !== result.prevVersion) this.broadcastBatch(result, ctx, batch.viewOwners);
     if (batch.filesDeleted > 0) await this.schedulePurge(Date.now() + R2_DELETE_DELAY_MS);
-    return { ok: true, ...result };
+    // The caller gets what their socket gets: never someone else's personal views (a deleted
+    // custom field rewrites those too).
+    return { ok: true, ...result, ops: opsFor(ctx.userId, result.ops, batch.viewOwners) };
   }
 
   // ---- deferred R2 deletes (Undo can restore a deleted file for a day) ----
@@ -362,6 +381,7 @@ export class ShowDO extends DurableObject<Env> {
       id: r.id,
       table: r.table,
       record_id: r.record_id,
+      field: r.field,
       filename: r.filename,
       content_type: r.content_type,
       size: r.size,
@@ -513,8 +533,7 @@ export class ShowDO extends DurableObject<Env> {
     ctx: MutationContext,
     viewOwners: ReadonlyMap<string, string>,
   ): void {
-    const ownerOf = (op: AnyResolvedOp) =>
-      "table" in op && op.table === "views" ? viewOwners.get(op.id) : undefined;
+    const ownerOf = (op: AnyResolvedOp) => viewOwnerOf(op, viewOwners);
     const encode = (ops: AnyResolvedOp[]): string | null => {
       const msg: ServerMessage = {
         type: "ops",
@@ -527,12 +546,7 @@ export class ShowDO extends DurableObject<Env> {
       return new TextEncoder().encode(text).byteLength <= MAX_BROADCAST_BYTES ? text : null;
     };
     const textFor = (userId: string | undefined): string | null =>
-      encode(
-        result.ops.filter((op) => {
-          const owner = ownerOf(op);
-          return owner === undefined || owner === userId;
-        }),
-      );
+      encode(opsFor(userId, result.ops, viewOwners));
     const versionText = JSON.stringify({
       type: "version",
       version: result.version,
@@ -547,17 +561,19 @@ export class ShowDO extends DurableObject<Env> {
     }
     const sql = this.ctx.storage.sql;
     // Live rows, else a row this batch deleted (kept in pending_r2_deletes with its row).
-    const attachmentTable = (id: string): string | undefined => {
+    const attachmentOwner = (id: string): { table?: unknown; field?: unknown } | undefined => {
       const live = sql
-        .exec<{ t: string }>('SELECT "table" AS t FROM attachments WHERE id = ?', id)
-        .toArray()[0]?.t;
+        .exec<{ table: string; field: string }>(
+          'SELECT "table", field FROM attachments WHERE id = ?',
+          id,
+        )
+        .toArray()[0];
       if (live) return live;
       const gone = sql
         .exec<{ row: string }>("SELECT row FROM pending_r2_deletes WHERE attachment_id = ?", id)
         .toArray()[0]?.row;
       try {
-        const t = gone ? (JSON.parse(gone) as { table?: unknown }).table : undefined;
-        return typeof t === "string" ? t : undefined;
+        return gone ? (JSON.parse(gone) as { table?: unknown; field?: unknown }) : undefined;
       } catch {
         return undefined;
       }
@@ -575,7 +591,7 @@ export class ShowDO extends DurableObject<Env> {
           const ops = filterOps(
             result.ops.filter((op) => ownerOf(op) === undefined),
             scope,
-            { attachmentTable },
+            { attachmentOwner },
           );
           text = (ops === "refetch" ? null : encode(ops)) ?? versionText;
         } else {

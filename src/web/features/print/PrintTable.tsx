@@ -46,6 +46,12 @@ function noWrap(c: { key: string; type: string }): boolean {
   );
 }
 
+/** What a cell prints: sensitive (masked) values as dots, like the grid. */
+export function printValue<R>(c: Column<R>, row: R): string {
+  const text = formatValue(c, c.getValue(row));
+  return c.masked && text ? "••••••" : text;
+}
+
 export interface RowStyle {
   row?: string;
   cells: Map<string, string>;
@@ -217,7 +223,7 @@ export function PrintTable<R>({
                           style={cellStyle(cell, true)}
                           data-nowrap={noWrap(c) || undefined}
                         >
-                          {formatValue(c, c.getValue(r))}
+                          {printValue(c, r)}
                         </td>
                       );
                     })}
@@ -254,7 +260,7 @@ function RowDetails<R>({
   const close = useRef<HTMLButtonElement>(null);
   useEffect(() => close.current?.focus(), []);
   const first = columns[0];
-  const title = first ? formatValue(first, first.getValue(row)) : "";
+  const title = first ? printValue(first, row) : "";
   return (
     <div
       className={styles.detailsBackdrop}
@@ -285,7 +291,7 @@ function RowDetails<R>({
           {columns.map((c) => (
             <div key={c.key}>
               <dt>{c.title}</dt>
-              <dd>{formatValue(c, c.getValue(row)) || "—"}</dd>
+              <dd>{printValue(c, row) || "—"}</dd>
             </div>
           ))}
         </dl>
