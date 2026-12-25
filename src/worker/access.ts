@@ -9,9 +9,9 @@
 // After anything that can move someone's access (team membership added/changed/removed,
 // a show moved into or out of a team, a team transfer, a direct membership removed),
 // call `refreshAccess` so open sockets follow: a new role is announced (`notifyRole`), no
-// role closes them (`disconnectUser`). The ShowDO still receives the role from the
+// role closes them (`disconnectUser`) and ends the share links they made there. The ShowDO still receives the role from the
 // Worker on every request; it never resolves roles itself.
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, notExists, or, sql } from "drizzle-orm";
 import type { InvitePolicy, Role, ShowSummaryDTO, TeamRole } from "../shared/api";
 import { showRoleFromTeamRole } from "../shared/roles";
 import { type D1Db, schema } from "./db/d1/client";
@@ -233,8 +233,54 @@ async function effectiveRoles(
 }
 
 /**
+ * Revoke the live share links these users made in shows they can no longer open, and close
+ * the links' sockets: someone who lost access mustn't get back in through their own link.
+ * Access is the same as `showAccess`. One UPDATE however many shows a team has (the ids go
+ * in as JSON: D1 caps queries per request and parameters per query).
+ */
+async function endShareLinksWithoutAccess(
+  env: Pick<Env, "SHOW">,
+  db: D1Db,
+  showIds: string[],
+  userIds: string[],
+): Promise<void> {
+  const l = schema.shareLinks;
+  const m = schema.memberships;
+  const tm = schema.teamMemberships;
+  const s = schema.shows;
+  const now = Date.now();
+  const hasDirect = db
+    .select({ one: sql`1` })
+    .from(m)
+    .where(and(eq(m.showId, l.showId), eq(m.userId, l.createdBy)));
+  const hasTeam = db
+    .select({ one: sql`1` })
+    .from(s)
+    .innerJoin(tm, eq(tm.teamId, s.teamId))
+    .where(and(eq(s.id, l.showId), eq(tm.userId, l.createdBy)));
+  const ended = await db
+    .update(l)
+    .set({ revokedAt: now })
+    .where(
+      and(
+        sql`${l.showId} IN (SELECT value FROM json_each(${JSON.stringify(showIds)}))`,
+        sql`${l.createdBy} IN (SELECT value FROM json_each(${JSON.stringify(userIds)}))`,
+        isNull(l.revokedAt),
+        or(isNull(l.expiresAt), gt(l.expiresAt, now)),
+        notExists(hasDirect),
+        notExists(hasTeam),
+      ),
+    )
+    .returning({ id: l.id, showId: l.showId });
+  await Promise.all(
+    ended.map((link) => env.SHOW.get(env.SHOW.idFromName(link.showId)).disconnectShare(link.id)),
+  );
+}
+
+/**
  * Bring open sockets in line with D1 after an access change: for every (show, user) pair,
- * announce the user's effective role, or close their sockets when they have none left.
+ * announce the user's effective role, or close their sockets when they have none left
+ * (the share links they made there end too).
  */
 export async function refreshAccess(
   env: Pick<Env, "SHOW">,
@@ -244,6 +290,7 @@ export async function refreshAccess(
   const showIds = [...new Set(pairs.showIds)];
   const userIds = [...new Set(pairs.userIds)];
   if (showIds.length === 0 || userIds.length === 0) return;
+  await endShareLinksWithoutAccess(env, db, showIds, userIds);
   await Promise.all(
     showIds.map(async (showId) => {
       const roles = await effectiveRoles(db, showId, userIds);

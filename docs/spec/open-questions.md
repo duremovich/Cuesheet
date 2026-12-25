@@ -244,7 +244,8 @@ Things the first build had to decide; each is easy to change.
 
 - **Share link tokens** (M5b): shown once (only a hash is stored); a lost or leaked link
   is replaced with **Regenerate** (a new token, same settings; the old link stops
-  working). Editors and the owner manage links. → CLAUDE.md "Share links"
+  working). Editors and the owner manage links. A link ends when whoever made it can no
+  longer open the show (removed, left, or lost it through a team). → CLAUDE.md "Share links"
 - **Rate limits** (M5b), as built: failures only; sign-in 10 a minute and 50 an hour per
   email+IP, 100 an hour per email, 50 an hour per IP; bad invite/reset/share tokens 10 a
   minute and 50 an hour per IP. → CLAUDE.md "Account security"
