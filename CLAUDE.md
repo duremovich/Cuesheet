@@ -506,7 +506,9 @@ views" below).
   `{type:"role", role}` to that user's sockets; the store keeps it in `state.role` and the
   workspace uses it over the role the show was opened with, so editability flips live.
 - **URL state**: the active row is `?<param>=<id>` (`cue`, `scene`, `content`,
-  `surface`, `note`, `person`; `tabs.ts`), written with `replace`. On load, or on a navigation carrying router
+  `surface`, `note`, `person`; `tabs.ts`), written with `replace` (`lib/urlWrites.ts` tells
+  our own writes, which the router may apply late, from a link or back/forward: never compare
+  with only the last one written, or quick ↓↓ jumps back; tech mode uses it too). On load, or on a navigation carrying router
   state `{ focus: id }` (⌘K), the tab calls `grid.focusRow(id)` once the row exists
   (`features/shared/useTableChrome.ts`); the open view is `?view=<id>`. Coming back to a
   tab (no row in the URL) restores where you were instead: see "Scroll memory". Per-browser prefs
