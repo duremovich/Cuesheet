@@ -38,7 +38,9 @@ underlined; an unnumbered cue suggests the midpoint number). Source: `src/web/pa
 | `rows` / `groups` | `Row[]` / `Group<Row>[]` | Exactly one. Rows render **in the order given** (show order) unless `sort` is set |
 | `isSection` | `(r) => boolean` | Full-width divider rows ("INTERMISSION"); not numbered or counted. Inline is fine |
 | `sectionLabelKey` | `string` | Column shown and edited as a section's label (default: first text column). Cues: `"description"` |
-| `onEdit` | `(rowId, key, value) => void \| Promise` | Every cell change, including undo/redo replays |
+| `onEdit` | `(rowId, key, value) => void \| Promise` | Every cell change (without `onEdits`: also each cell of a paste, undo...) |
+| `onEdits` | `(edits: {rowId, key, value}[], {replay?}) => void \| Promise` | Several cells changed at once (paste, a cleared range, Duplicate's cells) and every undo / redo step (`replay: "undo" \| "redo"`): save them as one batch. Omit and `onEdit` runs once per cell. If it rejects, roll all of them back |
+| `findRow` | `(rowId) => Row \| undefined` | A row the view's filter hides, so undo reaches an edit that filtered its own row out |
 | `onInsert` | `({afterRowId?, beforeRowId?, groupId?}) => string \| Promise<string>` | Create the row, return its id. The grid focuses its first editable cell once the id shows up in `rows`/`groups` |
 | `onMove` | `(rowId, {afterRowId?, beforeRowId?, groupId?}) => void` | Drag to reorder. `groupId` is set when grouped (a different one = re-link, e.g. scene) |
 | `onDelete` | `(rowIds) => void` | Delete / Backspace on a row selection (the active row must be in it), the context menu, or the handle's `deleteRows`. More than one row (or any via Backspace) asks for confirmation first, in the grid |
@@ -47,7 +49,7 @@ underlined; an unnumbered cue suggests the midpoint number). Source: `src/web/pa
 | `rowNoun` | `{one, other}` | What a row is called in the menu's Delete and the confirmation ("Delete 3 notes?"); default row / rows |
 | `onOpenRow` | `(rowId) => void` | Space, the expand icon, or "Open" in the menu |
 | `sort` | `{key, dir}[]` | Live sort (see Ordering). Omit for show order |
-| `sortColumns` | `Column<Row>[]` | Columns `sort` keys resolve against when some aren't shown (a view sorting by a hidden field). Default: `columns` |
+| `sortColumns` | `Column<Row>[]` | Columns `sort` keys resolve against when some aren't shown (a view sorting by a hidden field); also where Undo and Duplicate find hidden fields. Default: `columns` |
 | `colorRules` | `ColorRule<Row>[]` | Conditional formatting. Memoize it |
 | `cellDecoration` | `(row, key) => {warning?, warningStyle?, ghost?} \| undefined` | `warning`: wavy orange underline + tooltip + screen-reader text (`warningStyle: "dashed"`: a dashed one, for "look elsewhere" warnings such as a cue's script anchor; `data-warning="dashed"`). `ghost`: a suggestion shown in the active empty cell (and as the editor's placeholder); Tab or → accepts it, typing replaces it. Text/long text/number columns. Memoize it |
 | `rowHeight` | `"auto" \| "compact" \| "normal" \| "tall"` | `auto` (default, "Fit to content"): each row is as tall as its tallest cell, text and chips wrapped, up to 12 lines a cell (then an ellipsis); one line = 40 px. The others are fixed: 30 / 40 / 72 px, long text clamped to 1 / 2 / 3 lines. See "Row heights" |
@@ -152,7 +154,7 @@ Link values carry labels so the grid can render and undo without lookups. The co
 | ⌘/Ctrl+Enter | | New line (long text). Shift+Enter also works |
 | ⌘/Ctrl+Shift+Enter | Insert row below | Commit, insert below |
 | ⌘/Ctrl+Shift+↑ | Insert row above | Commit, insert above |
-| ⌘/Ctrl+D | Duplicate row (insert below + `onEdit` per editable, non-empty column); only rows with an editable cell (also hidden from the row menu otherwise) | |
+| ⌘/Ctrl+D | Duplicate row (insert below, then its editable, non-empty columns as one `onEdits`, hidden ones included); only rows with an editable cell, never section rows (also hidden from the row menu otherwise) | |
 | ⌘/Ctrl+Z, ⌘/Ctrl+Shift+Z (or ⌘/Ctrl+Y) | Undo / redo edits made through this grid | |
 | ⌘/Ctrl+A | Select all rows (of expanded groups) | |
 | ⌘/Ctrl+C / V | Copy TSV (row selection, range or cell) / paste TSV from the active cell | |
@@ -169,7 +171,9 @@ the last chip. Link pickers list recently picked records first (per column, in m
 end with **Create "…"** when `create` is set and no label (or `PickerItem.aliases` entry,
 e.g. content "VAMP" for "105-001-VAMP") matches exactly; Enter on it
 calls `create` once (repeated Enter/clicks while it's running are ignored) and links the
-result. Enter before the debounce fires searches first, so fast typing picks the right
+result to the cell the picker was opened on, even if you've moved to another cell since.
+Multi pickers add to and remove from the cell's value as it is now, not as it was when they
+opened, so links someone else added meanwhile stay. Enter before the debounce fires searches first, so fast typing picks the right
 record.
 
 **Paste** fills text, long text, number, measurement, pixel size and select cells (select by
@@ -178,11 +182,12 @@ other types, read-only and non-editable cells are skipped, and section rows are 
 without using up a pasted row. One value pasted onto a range fills the range. A paste is
 one undo step.
 
-**Undo** replays inverse `onEdit` calls, so it works with any data layer. It covers edits
+**Undo** replays inverse edits (`onEdits`, else `onEdit` per cell), so it works with any data layer. It covers edits
 made through this grid instance only (not inserts, moves or deletes). **Remote changes
 win:** each undo/redo step only touches a cell that still holds the value this grid left
 there; cells someone else changed since are skipped, with an inline "Skipped N cells
-changed by someone else" message. The step is still consumed.
+changed by someone else" message. The step is still consumed. A row or column the view hides
+is undone too (`findRow`, `sortColumns`), with a "Undid a hidden change" message.
 
 ## Drafts that can't be stored
 

@@ -105,7 +105,7 @@ interface CellRef {
 
 type Editing =
   | { kind: "text"; rowId: string; key: string; draft: string; invalid?: string }
-  | { kind: "picker"; rowId: string; key: string; query: string; value: unknown };
+  | { kind: "picker"; rowId: string; key: string; query: string };
 
 /**
  * A text draft that can't be stored, kept in its cell after the editor left it (README
@@ -487,6 +487,13 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
 
   // --- Helpers ---
   const colOf = (key: string) => S.cols[S.colIndex.get(key) ?? -1]?.col;
+  /** A row, also one the view hides (when the consumer looks it up). */
+  const rowOf = (id: string): Row | undefined => {
+    const entry = ref.current.allRows.get(id);
+    return entry ? entry.row : ref.current.props.findRow?.(id);
+  };
+  /** Every column, the ones the view hides included (when the consumer passes them). */
+  const allCols = () => ref.current.props.sortColumns ?? ref.current.props.columns;
   const rowItemAt = (i: number): RowItem<Row> | undefined => {
     const it = ref.current.items[i];
     return it?.kind === "row" ? it : undefined;
@@ -758,34 +765,46 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
       const entry = ref.current.allRows.get(e.rowId);
       const before = col && entry ? col.getValue(entry.row) : undefined;
       batch.push({ rowId: e.rowId, key: e.key, before, after: e.value });
-      guard("edit", () => ref.current.props.onEdit(e.rowId, e.key, e.value));
     }
+    sendEdits(edits);
     if (record) undo.current.push(batch);
+  };
+
+  /** Hands edits to the consumer: several (or an undo / redo) in one `onEdits` call. */
+  const sendEdits = (edits: Edit[], replay?: "undo" | "redo") => {
+    const { onEdits } = ref.current.props;
+    if (onEdits && edits.length > 0 && (edits.length > 1 || replay)) {
+      guard("edit", () => onEdits(edits, replay ? { replay } : {}));
+      return;
+    }
+    for (const e of edits) guard("edit", () => ref.current.props.onEdit(e.rowId, e.key, e.value));
   };
 
   /**
    * Undo/redo replays inverse edits, but skips a cell that no longer holds the value this
-   * grid left there (someone else changed it since): their change wins.
+   * grid left there (someone else changed it since): their change wins. A row or column the
+   * view hides meanwhile (a filter) is still undone, through `findRow` and `sortColumns`.
    */
   const replay = (which: "undo" | "redo") => {
     const edits = which === "undo" ? undo.current.undo() : undo.current.redo();
     if (!edits || edits.length === 0) return;
-    let first: Edit | undefined;
+    const apply: Edit[] = [];
     let skipped = 0;
+    let gone = 0;
     for (const e of edits) {
-      const col = colOf(e.key);
-      const entry = ref.current.allRows.get(e.rowId);
-      if (!col || !entry || !valuesEqual(col.getValue(entry.row), e.expect)) {
-        skipped++;
-        continue;
-      }
-      guard("edit", () => ref.current.props.onEdit(e.rowId, e.key, e.value));
-      first ??= e;
+      const col = colOf(e.key) ?? allCols().find((c) => c.key === e.key);
+      const row = rowOf(e.rowId);
+      if (!col || row === undefined) gone++;
+      else if (!valuesEqual(col.getValue(row), e.expect)) skipped++;
+      else apply.push({ rowId: e.rowId, key: e.key, value: e.value });
     }
-    if (skipped)
-      showHint(`Skipped ${skipped} cell${skipped === 1 ? "" : "s"} changed by someone else.`);
-    if (first && ref.current.indexById.has(first.rowId))
-      activate({ rowId: first.rowId, key: first.key }, { scroll: true });
+    sendEdits(apply, which);
+    const cells = (n: number) => `${n} cell${n === 1 ? "" : "s"}`;
+    if (skipped) showHint(`Skipped ${cells(skipped)} changed by someone else.`);
+    else if (gone) showHint(`Skipped ${cells(gone)} no longer in this table.`);
+    const first = apply.find((e) => ref.current.indexById.has(e.rowId) && colOf(e.key));
+    if (first) activate({ rowId: first.rowId, key: first.key }, { scroll: true });
+    else if (apply.length) showHint(`${which === "undo" ? "Undid" : "Redid"} a hidden change.`);
   };
 
   const decorationOf = (id: string, key: string): CellDecoration | undefined => {
@@ -856,7 +875,6 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
           rowId: id,
           key: editKey,
           query: initial ?? "",
-          value: col.getValue(it.row),
         }
       : textEditing(id, editKey, initial ?? editText(col, col.getValue(it.row)), initial);
     setEditing(next);
@@ -1026,11 +1044,23 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
     mru.current.set(key, [item, ...list].slice(0, MRU_SIZE));
   };
 
-  const onPick = (item: PickerItem, via: PickVia) => {
-    const e = ref.current.editing;
-    if (e?.kind !== "picker") return;
+  /** A cell's list value as it is now (someone else may have changed it since it opened). */
+  const listAt = (rowId: string, key: string): unknown[] => {
+    const row = rowOf(rowId);
+    const v = row === undefined ? undefined : colOf(key)?.getValue(row);
+    return Array.isArray(v) ? v : [];
+  };
+
+  /**
+   * A pick for the cell its picker was opened on. "Create" waits for the server: by then the
+   * picker may have been closed, or another cell's opened, so only the cell is written then.
+   */
+  const onPick = (e: { rowId: string; key: string }, item: PickerItem, via: PickVia) => {
+    const now = ref.current.editing;
+    const open = now?.kind === "picker" && now.rowId === e.rowId && now.key === e.key ? now : null;
     const col = colOf(e.key);
-    if (!col) return;
+    const row = rowOf(e.rowId);
+    if (!col || row === undefined) return;
     const link = (x: PickerItem): PickerItem => ({
       id: x.id,
       label: x.label,
@@ -1038,7 +1068,7 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
       ...(x.color !== undefined ? { color: x.color } : {}),
     });
     if (col.type === "multiselect" || col.type === "multilink") {
-      const cur = (Array.isArray(e.value) ? e.value : []) as unknown[];
+      const cur = listAt(e.rowId, e.key);
       const has = cur.some((v) =>
         col.type === "multiselect" ? v === item.id : (v as PickerItem).id === item.id,
       );
@@ -1052,7 +1082,8 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
             : [...cur, link(item)];
       if (col.type === "multilink" && !has) pushMru(col.key, link(item));
       applyEdits([{ rowId: e.rowId, key: e.key, value: next }]);
-      const upd = { ...e, value: next, query: "" };
+      if (!open) return;
+      const upd = { ...open, query: "" };
       setEditing(upd);
       ref.current = { ...ref.current, editing: upd };
       if (via === "tab" || via === "shiftTab") {
@@ -1063,9 +1094,9 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
     }
     const value = col.type === "select" ? item.id : link(item);
     if (col.type === "link") pushMru(col.key, link(item));
-    const entry = ref.current.allRows.get(e.rowId);
-    if (!entry || !valuesEqual(value, col.getValue(entry.row), col.type))
+    if (!valuesEqual(value, col.getValue(row), col.type))
       applyEdits([{ rowId: e.rowId, key: e.key, value }]);
+    if (!open) return;
     cancelEdit();
     if (via === "tab") move("right", { wrap: true });
     else if (via === "shiftTab") move("left", { wrap: true });
@@ -1087,13 +1118,9 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
     if (e?.kind !== "picker") return;
     const col = colOf(e.key);
     if (!col || (col.type !== "multiselect" && col.type !== "multilink")) return;
-    const cur = (Array.isArray(e.value) ? e.value : []) as unknown[];
+    const cur = listAt(e.rowId, e.key);
     if (cur.length === 0) return;
-    const next = cur.slice(0, -1);
-    applyEdits([{ rowId: e.rowId, key: e.key, value: next }]);
-    const upd = { ...e, value: next };
-    setEditing(upd);
-    ref.current = { ...ref.current, editing: upd };
+    applyEdits([{ rowId: e.rowId, key: e.key, value: cur.slice(0, -1) }]);
   };
 
   // --- Insert / duplicate / delete ---
@@ -1131,10 +1158,14 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
   };
   const runInsert = (pos: InsertPosition) => guard("insert", () => insert(pos));
 
-  /** A row can be duplicated when you could edit it (some editable column). */
+  /**
+   * A row can be duplicated when you could edit it (some editable column). Not a section: the
+   * copy would be an ordinary row with the section's label.
+   */
   const canDuplicate = (id: string): boolean => {
     const entry = ref.current.allRows.get(id);
-    return !!entry && ref.current.cols.some((c) => isEditable(c.col, entry.row));
+    if (!entry || ref.current.props.isSection?.(entry.row)) return false;
+    return ref.current.cols.some((c) => isEditable(c.col, entry.row));
   };
 
   const duplicate = async (id: string) => {
@@ -1145,12 +1176,13 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
     flushActive();
     const pos = positionFor({ rowId: id, key: "" }, "below");
     const newId = await fn(pos);
-    for (const c of ref.current.cols) {
-      if (!isEditable(c.col, entry.row)) continue;
-      const v = c.col.getValue(entry.row);
-      if (!valuesEqual(v, emptyValue(c.col.type)))
-        guard("edit", () => ref.current.props.onEdit(newId, c.key, v));
+    const edits: Edit[] = [];
+    for (const c of allCols()) {
+      if (!isEditable(c, entry.row)) continue;
+      const v = c.getValue(entry.row);
+      if (!valuesEqual(v, emptyValue(c.type))) edits.push({ rowId: newId, key: c.key, value: v });
     }
+    sendEdits(edits);
     afterInsert(newId, pos);
   };
   const runDuplicate = (id: string) => guard("duplicate", () => duplicate(id));
@@ -2016,7 +2048,7 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
     dragPointer.current.clientY = e.clientY;
     updateGap();
   };
-  const onDragUp = () => endDrag(true);
+  const onDragUp = (e: PointerEvent) => endDrag(e.type !== "pointercancel");
 
   const endDrag = (drop: boolean) => {
     const d = dragPointer.current;
@@ -2054,7 +2086,7 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
   onDragMoveRef.current = onDragMove;
   onDragUpRef.current = onDragUp;
   const stableMove = useCallback((e: PointerEvent) => onDragMoveRef.current(e), []);
-  const stableUp = useCallback(() => onDragUpRef.current(), []);
+  const stableUp = useCallback((e: PointerEvent) => onDragUpRef.current(e), []);
 
   const startDrag = (id: string, e: ReactPointerEvent) => {
     if (e.button !== 0) return;
@@ -2825,14 +2857,12 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
           anchor={pickerAnchor}
           recent={mru.current.get(pickerCol.key) ?? []}
           portalOwner={gridId}
-          onPick={onPick}
+          onPick={(item, via) => onPick(editing, item, via)}
           onClose={onPickerClose}
           onBackspaceEmpty={onBackspaceEmpty}
           onRemove={(v) => {
-            const cur = (Array.isArray(editing.value) ? editing.value : []) as unknown[];
-            const next = cur.filter((x) => x !== v);
+            const next = listAt(editing.rowId, editing.key).filter((x) => x !== v);
             applyEdits([{ rowId: editing.rowId, key: editing.key, value: next }]);
-            setEditing({ ...editing, value: next });
           }}
         />
       )}
@@ -2934,7 +2964,7 @@ function PickerFor<Row>({
     const make = col.create;
     return make && !isOptions ? (name: string) => make(name, row) : undefined;
   }, [isOptions, col.create, row]);
-  const v = editing.value;
+  const v = row === undefined ? null : col.getValue(row);
   const selectedIds = Array.isArray(v)
     ? v.map((x) => (typeof x === "string" ? x : (x as PickerItem).id))
     : v === null || v === undefined || v === ""
@@ -3215,7 +3245,7 @@ function GridRowImpl<Row>(p: GridRowProps<Row>) {
               ) : (
                 <CellContent
                   col={c.col}
-                  value={isEditingPicker ? editing.value : value}
+                  value={value}
                   editable={editable}
                   onToggle={() => api.toggle(id, c.key)}
                 />
