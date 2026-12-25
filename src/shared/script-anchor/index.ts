@@ -6,6 +6,7 @@ export { diceSimilarity } from "./fuzzy";
 export {
   type AnchorInput,
   anchorStats,
+  CONFIDENCE_AMBIGUOUS,
   CONFIDENCE_CONTEXT,
   CONFIDENCE_EXACT,
   CONFIDENCE_QUOTE_ONLY,

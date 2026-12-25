@@ -99,6 +99,21 @@ describe("page map", () => {
     expect(pageForBlock(map, 299)?.page).toBe(10);
   });
 
+  it("sanitizeScriptText keeps which labels weren't printed, and takes texts that don't say", () => {
+    const blocks = [1, 2].map((page) => ({ page, kind: "other", text: `Page ${page} text` }));
+    const pagesOf = (pages: unknown) => {
+      const r = sanitizeScriptText({ source: "pdf", blocks, pages });
+      return "text" in r ? r.text.pages : r.error;
+    };
+    const marked = [
+      { page: 1, label: "1", printed: false },
+      { page: 2, label: "1a" },
+    ];
+    expect(pagesOf(marked)).toEqual(marked);
+    const old = marked.map(({ page, label }) => ({ page, label }));
+    expect(pagesOf(old)).toEqual(old);
+  });
+
   it("sanitizeScriptText normalizes, renumbers and drops empty blocks", () => {
     const r = sanitizeScriptText({
       source: "txt",
@@ -365,4 +380,56 @@ describe("performance", () => {
     expect(stats.matched + stats.moved).toBeGreaterThan(120);
     expect(ms).toBeLessThan(600);
   });
+});
+
+describe("unresolved anchors stay flagged", () => {
+  const L = lines(60, 9);
+  const v1 = script(L);
+  const edit = (from: string[], b: number, text: string) =>
+    from.map((l, i) => (i === b ? text : l));
+  const v2Lines = edit(L, 20, "(Something else happens here, unrelated to before.)");
+  const v2 = script(v2Lines);
+  const v3 = script(edit(v2Lines, 50, "Another line changed on the next draft."));
+  const guess = reanchor(v1, v2, [
+    { cueId: "q", anchor: makeAnchor(v1, 20, 0, (L[20] as string).length) },
+  ])[0] as ReturnType<typeof reanchor>[number];
+
+  it("a guess nobody confirmed: changed on the next version, confidence not raised", () => {
+    expect(guess).toMatchObject({ state: "changed", confidence: 0.5 });
+    const anchor = guess.to as Anchor;
+    const r = reanchor(v2, v3, [{ cueId: "q", anchor, unresolved: guess.confidence }])[0];
+    expect(r).toMatchObject({ state: "changed", confidence: 0.5, to: { block: anchor.block } });
+    expect(r?.candidates[0]?.anchor).toEqual(r?.to);
+    // Confirmed (no `unresolved`): it follows its line.
+    expect(reanchor(v2, v3, [{ cueId: "q", anchor }])[0]?.state).toBe("matched");
+  });
+
+  it("a missing anchor found again is a guess, not a match; still missing when not found", () => {
+    const lost = { ...makeAnchor(v1, 20, 0, (L[20] as string).length), block: -1 };
+    const back = reanchor(v2, v1, [{ cueId: "q", anchor: lost, unresolved: 0.6 }])[0];
+    expect(back).toMatchObject({ state: "changed", confidence: 0.6, to: { block: 20 } });
+    const gone = reanchor(v2, script(lines(60, 77)), [
+      { cueId: "q", anchor: lost, unresolved: 0.6 },
+    ])[0];
+    expect(gone).toMatchObject({ state: "missing", to: null, confidence: 0 });
+  });
+});
+
+it("a place found by its context is the first candidate, whatever its similarity", () => {
+  const L = lines(60, 9);
+  const v1 = script(L);
+  let checked = 0;
+  for (let b = 3; b < 50; b++) {
+    const next = [...L];
+    next[b] = "(Something else happens here, unrelated to before.)";
+    next[b + 1] = "Quite another sentence follows it.";
+    const r = reanchor(v1, script(next), [
+      { cueId: "q", anchor: makeAnchor(v1, b, 0, (L[b] as string).length) },
+    ])[0];
+    if (r?.state !== "changed") continue;
+    checked++;
+    expect(r.candidates[0]?.anchor).toEqual(r.to);
+    expect(r.candidates.length).toBeLessThanOrEqual(3);
+  }
+  expect(checked).toBeGreaterThan(20);
 });
