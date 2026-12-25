@@ -250,7 +250,9 @@ Things the first build had to decide; each is easy to change.
   working). Editors and the owner manage links. A link ends when whoever made it can no
   longer open the show (removed, left, or lost it through a team). → CLAUDE.md "Share links"
 - **Rate limits** (M5b), as built: failures only; sign-in 10 a minute and 50 an hour per
-  email+IP, 100 an hour per email, 50 an hour per IP; bad invite/reset/share tokens 10 a
+  email+IP, 100 an hour per email, 50 an hour per IP; a browser that has been signed in to
+  the account before has its own 10 a minute and 50 an hour instead of the per-email limit,
+  so nobody can lock the owner out of it on purpose; bad invite/reset/share tokens 10 a
   minute and 50 an hour per IP. → CLAUDE.md "Account security"
 - **Invites into a show** (M5b): a show's owner (not only admins) may invite people into
   their show with a role. (Widened to editors and teams on 2026-11-18, above.)

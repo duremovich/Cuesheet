@@ -226,7 +226,7 @@ Durable Object point-in-time recovery below.
   none, recovering a show means adding a small admin-only route that calls those two
   methods on that show's ShowDO; restoring rewinds the *whole* show to that moment.
 - **D1, weekly, automatic.** The Worker's `scheduled` handler (cron `17 3 * * 1`, Mondays
-  03:17 UTC; `src/worker/routes/backup.ts`) writes every D1 table except sessions and
+  03:17 UTC; `src/worker/routes/backup.ts`) writes every D1 table except sessions, known devices and
   rate-limit events as gzipped JSON to R2 under **`_backups/d1/<timestamp>.json.gz`**
   (apart from show files under `shows/`) and keeps the newest 13 (about three months).
   **These dumps contain password hashes and the hashes of invite, reset and share-link
@@ -273,7 +273,7 @@ default user agents with 403 "error code: 1010". https targets with `Secure` coo
   each mapping; "NO ACCOUNT ON TARGET" lines are those). Several users mapped onto one
   account merge into one membership with the highest role. To keep people's authorship,
   invite them on the target first, then migrate.
-- **Not copied:** sessions (everyone signs in again), pending invites, rate-limit events,
+- **Not copied:** sessions and known devices (everyone signs in again), pending invites, rate-limit events,
   upload reservations, other shows. Nothing is deleted on the source.
 - **Teams don't move.** A team's show arrives as a **personal** show (the target clears
   `team_id`) with its direct members only: whoever reached it through the team has no

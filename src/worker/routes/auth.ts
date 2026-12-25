@@ -2,6 +2,8 @@
 //
 // - Login is rate-limited per email and per IP (auth/rate-limit.ts: failed attempts, 10 a
 //   minute and 50 an hour; 429 + Retry-After, the same message whatever the account).
+//   A browser that was signed in before has its own limit instead of the account's, so
+//   nobody can lock the owner out of it (auth/device.ts).
 // - Sessions last 30 days and slide (auth/session.ts); "Sign out everywhere" deletes all
 //   of the user's sessions and closes all of their show sockets.
 // - Password change (current + new, ≥ 10 characters) signs out the user's other sessions.
@@ -19,6 +21,7 @@ import { RESET_TTL_MS } from "../../shared/account";
 import { type MeResponse, MIN_PASSWORD_LENGTH, type SessionResponse } from "../../shared/api";
 import { randomToken, sha256Hex } from "../auth/bytes";
 import { clearSessionCookie, readSessionToken, serializeSessionCookie } from "../auth/cookie";
+import { deviceId, forgetDevices, knownDevice, rememberDevice } from "../auth/device";
 import { requireAdmin, requireAuth } from "../auth/middleware";
 import { hashPassword, needsRehash, verifyPassword } from "../auth/password";
 import {
@@ -107,8 +110,8 @@ export const authRoutes = new Hono<AppEnv>()
     if (!email || !password) return c.json({ error: "Email and password are required" }, 400);
 
     const now = Date.now();
-    const keys = loginLimits(email, clientIp(c));
-    const emailIpKey = keys[0] as string;
+    const device = await knownDevice(c, email, now);
+    const keys = loginLimits(email, clientIp(c), device);
     // Counted as a failure up front (a burst can't outrun the limit), released on success.
     const attempt = await takeAttempt(c.env.DB, keys, now);
     if (attempt.wait > 0) return tooMany(c, attempt.wait);
@@ -128,7 +131,10 @@ export const authRoutes = new Hono<AppEnv>()
     }
     // A typo or two before getting it right shouldn't count against the account later.
     await attempt.release();
-    await clearKey(c.env.DB, emailIpKey);
+    // (The bare keys: this email from this IP, and from this device when it's known.)
+    for (const key of keys.slice(0, 2)) {
+      if (typeof key === "string") await clearKey(c.env.DB, key);
+    }
     if (needsRehash(user.passwordHash)) {
       // Upgrade to the current hashing parameters while we have the plaintext.
       await c.var.db
@@ -138,6 +144,7 @@ export const authRoutes = new Hono<AppEnv>()
     }
     const token = await createSession(c.var.db, user.id);
     c.header("Set-Cookie", serializeSessionCookie(token, { secure: isHttps(c) }));
+    await rememberDevice(c, user.id, token);
     return c.json({ user: toUserDTO(user) } satisfies MeResponse);
   })
   .post("/auth/logout", async (c) => {
@@ -154,6 +161,7 @@ export const authRoutes = new Hono<AppEnv>()
   // Sign out everywhere: every session of this user, and every show socket they have open.
   .post("/auth/logout-all", requireAuth, async (c) => {
     const ids = await deleteUserSessions(c.var.db, c.var.user.id);
+    await forgetDevices(c.var.db, c.var.user.id, await deviceId(c));
     await disconnectUser(c.env, c.var.db, c.var.user.id);
     c.header("Set-Cookie", clearSessionCookie({ secure: isHttps(c) }));
     return c.json({ ok: true, sessions: ids.length });
@@ -189,6 +197,7 @@ export const authRoutes = new Hono<AppEnv>()
     // Everyone else holding a session of this account is signed out; this browser stays.
     const keep = await sha256Hex(c.var.sessionToken);
     const ended = await deleteUserSessions(c.var.db, c.var.user.id, keep);
+    await forgetDevices(c.var.db, c.var.user.id, await deviceId(c));
     await disconnectSessions(c.env, c.var.db, c.var.user.id, ended);
     return c.json({ ok: true, sessionsEnded: ended.length });
   })
@@ -197,6 +206,8 @@ export const authRoutes = new Hono<AppEnv>()
   .get("/me", async (c) => {
     const token = readSessionToken(c.req.header("Cookie"));
     const user = token ? await getSessionUser(c.var.db, token) : null;
+    // Every page load asks this: browsers signed in before devices were known become so.
+    if (token && user) await rememberDevice(c, user.id, token);
     return c.json({ user } satisfies SessionResponse);
   })
 
@@ -272,6 +283,7 @@ export const authRoutes = new Hono<AppEnv>()
     }
     await revokeAccountLinks(c.var.db, user.id);
     await deleteUserSessions(c.var.db, user.id);
+    await forgetDevices(c.var.db, user.id);
     await disconnectUser(c.env, c.var.db, user.id);
     // (No LIKE: D1 caps LIKE patterns at 50 bytes, shorter than a long email's key.)
     const prefix = `login:emailip:${user.email}|`;
@@ -282,5 +294,6 @@ export const authRoutes = new Hono<AppEnv>()
       .run();
     const token = await createSession(c.var.db, user.id);
     c.header("Set-Cookie", serializeSessionCookie(token, { secure: isHttps(c) }));
+    await rememberDevice(c, user.id, token);
     return c.json({ user: toUserDTO(user) } satisfies MeResponse);
   });

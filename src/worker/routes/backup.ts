@@ -6,8 +6,8 @@
 //   their token hashes) and a manifest of the attachment files in R2 (key, size, type) so
 //   a restore can copy them. The team's members aren't listed: their access comes from the
 //   team, not the show.
-// - `backupD1` (the Worker's weekly `scheduled` handler): every D1 table except sessions
-//   and rate-limit events as gzipped JSON in R2 under `_backups/d1/<date>.json.gz`; the
+// - `backupD1` (the Worker's weekly `scheduled` handler): every D1 table except sessions,
+//   known devices and rate-limit events as gzipped JSON in R2 under `_backups/d1/<date>.json.gz`; the
 //   newest BACKUPS_KEPT are kept. **Show data is not in D1** (it's in each show's Durable
 //   Object): the per-show export, and DO point-in-time recovery, cover it.
 import { eq } from "drizzle-orm";
@@ -122,7 +122,7 @@ export const BACKUPS_KEPT = 13;
  */
 export const BACKUP_PREFIX = "_backups/d1/";
 /** Not worth backing up: short-lived and security-sensitive. */
-const SKIPPED_TABLES = new Set(["sessions", "rate_limit_events", "d1_migrations"]);
+const SKIPPED_TABLES = new Set(["sessions", "known_devices", "rate_limit_events", "d1_migrations"]);
 
 /**
  * Dump every D1 table to R2 as gzipped JSON (`{format, exportedAt, tables: {name: rows}}`)
@@ -169,6 +169,7 @@ export async function scheduled(env: Env, now = new Date()): Promise<void> {
   // Expired sessions and used/expired invite links pile up otherwise.
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?1").bind(now.getTime()),
+    env.DB.prepare("DELETE FROM known_devices WHERE expires_at <= ?1").bind(now.getTime()),
     env.DB.prepare("DELETE FROM invites WHERE expires_at <= ?1").bind(
       now.getTime() - 30 * 24 * 60 * 60 * 1000,
     ),

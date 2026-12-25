@@ -1,6 +1,8 @@
-// Session cookie: parse and serialize. Pure functions so they can be unit-tested in Node.
+// Session and device cookies: parse and serialize. Pure functions so they can be unit-tested in Node.
 
 export const SESSION_COOKIE = "cs_session";
+/** Marks a browser that has been signed in before (auth/device.ts). */
+export const DEVICE_COOKIE = "cs_device";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Parse a Cookie header into a map. Malformed pairs are skipped; first occurrence wins. */
@@ -27,7 +29,16 @@ export function parseCookies(header: string | null | undefined): Map<string, str
 
 /** The session token from a Cookie header, or null if absent or obviously malformed. */
 export function readSessionToken(header: string | null | undefined): string | null {
-  const token = parseCookies(header).get(SESSION_COOKIE);
+  return readToken(header, SESSION_COOKIE);
+}
+
+/** The same for the device token. */
+export function readDeviceToken(header: string | null | undefined): string | null {
+  return readToken(header, DEVICE_COOKIE);
+}
+
+function readToken(header: string | null | undefined, name: string): string | null {
+  const token = parseCookies(header).get(name);
   if (!token || !/^[A-Za-z0-9_-]{20,128}$/.test(token)) return null;
   return token;
 }
@@ -40,15 +51,33 @@ export interface CookieOptions {
 }
 
 export function serializeSessionCookie(token: string, opts: CookieOptions): string {
-  const maxAge = Math.floor((opts.maxAgeMs ?? SESSION_TTL_MS) / 1000);
+  return serialize(SESSION_COOKIE, token, "/", opts.maxAgeMs ?? SESSION_TTL_MS, opts.secure);
+}
+
+/** Only the API needs it. */
+export function serializeDeviceCookie(
+  token: string,
+  opts: Pick<CookieOptions, "secure">,
+  maxAgeMs: number,
+): string {
+  return serialize(DEVICE_COOKIE, token, "/api", maxAgeMs, opts.secure);
+}
+
+function serialize(
+  name: string,
+  token: string,
+  path: string,
+  maxAgeMs: number,
+  secure: boolean,
+): string {
   const parts = [
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
-    "Path=/",
+    `${name}=${encodeURIComponent(token)}`,
+    `Path=${path}`,
     "HttpOnly",
     "SameSite=Lax",
-    `Max-Age=${maxAge}`,
+    `Max-Age=${Math.floor(maxAgeMs / 1000)}`,
   ];
-  if (opts.secure) parts.push("Secure");
+  if (secure) parts.push("Secure");
   return parts.join("; ");
 }
 
