@@ -141,7 +141,10 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   the DO answers via `setWebSocketAutoResponse` without waking from hibernation. The client
   (`useShowSocket`) retries network drops with backoff but stops with status
   `unauthorized` when the upgrade was refused (it probes `GET /api/shows/:id` to tell the two
-  apart, since browsers hide the upgrade's HTTP status).
+  apart, since browsers hide the upgrade's HTTP status). A ping with no message of any kind
+  after it for 15 s (`PONG_TIMEOUT_MS`) means a dead connection: it's let go at once (its close
+  event can take minutes) and replaced; a check that itself ran late (sleep, a hidden tab's
+  throttled timers) pings once more first.
 - **Client API errors.** `src/web/lib/api.ts` throws `ApiError`, and `UnauthorizedError` for
   401. Signed-in pages pass caught errors to `useApiErrorHandler()` (`lib/auth.tsx`): a 401
   signs the client out, so `RequireAuth` redirects to `/login?next=<current path>`. Post-login
@@ -192,7 +195,8 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   `ApiError` with `opIndex`). Untouched rows keep object identity across updates,
   and a snapshot refetch (version gap, reconnect, import) is structurally shared
   (`fromSnapshot(snap, prev)`: deep-equal rows, unchanged tables, order lists and join
-  lists keep their identity), so only changed rows re-render. `show-selectors.ts`:
+  lists keep their identity), so only changed rows re-render. A refetch
+  that fails is retried (1 s … 30 s) until one works, except on 401/403/404. `show-selectors.ts`:
   `groupByScene` (Unassigned first; the `UNASSIGNED` sentinel group id ↔ `scene_id = null`
   via `sceneIdForGroup`), `reverseJoin`, and `ViewCache` (one derived view object per row,
   rebuilt only when its dependency list changes).
@@ -286,7 +290,9 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   details ("via <team>" rows link to the team instead of offering controls), "Make owner"
   (an in-row `alertdialog`, no native confirm), Add people and the pending invites
   (`features/teams/`, shared with the team page), who may add people (owner) and "Leave
-  this show". Controls render only where the API would allow them (`src/shared/roles.ts`). Presence counts read-only sockets
+  this show". Controls render only where the API would allow them (`src/shared/roles.ts`). The
+  workspace loads the member list again when Show settings opens, someone it can't name comes
+  online or the connection returns, and keeps the old one when that fails. Presence counts read-only sockets
   (viewers and share links: `readOnly` in `hello`/`presence`, an eye in the indicator;
   the Worker passes the role in `X-Cuesheet-Role`, `notifyRole` updates it). Removal calls
   `ShowDO.disconnectUser(userId)`, which sends `{type:"revoked"}` to that user's sockets
@@ -544,7 +550,7 @@ views" below).
   if someone else deletes the note meanwhile, a toast says the edit was discarded and
   focus goes to `NoteFocusContext`, the tech compose box), × deletes at once with an
   "Undo" toast for 8 s (`noteRestoreOps`: recreate with the same id, fields and links,
-  plus `attachmentRestoreOps` for its photos, whose files the server still keeps). A note's session defaults to the show's current session and is editable per
+  plus `attachmentRestoreOps` for its photos, whose files the server still keeps). A note's session defaults to the show's current session (added in the box or in the Notes grid) and is editable per
   note (the Session column / the note's Fields tab). Editability is `canEditNote` (editors: all notes; commenters: their own;
   viewers: none), mirroring the server; viewers get no compose box.
 - **Compose grammar** (`parseNoteText` in `features/notes/compose.ts`): Enter saves,
@@ -562,7 +568,8 @@ views" below).
   ⌥1–5 (read from `KeyboardEvent.code`) or the P select sets priority. Saving waits for
   the server: the box (text, types, priority, assignees) clears and "Saved to …" shows
   only once `store.mutate` resolves; on failure everything stays and the error shows
-  under the box. Images (any allowed file) pasted or dropped into the box wait as chips
+  under the box. The answer may just have got lost, so the same note sent again keeps its id,
+  and "already exists" for it counts as saved (`noteAlreadySaved`). Images (any allowed file) pasted or dropped into the box wait as chips
   under it (a file of a type the server refuses, e.g. HEIC, or an empty one is refused
   there with the reason under the box) and are uploaded to the note once it's saved; a
   note may be just photos (its body is then null) (`NoteComposeHandle.addFiles` for
@@ -1393,7 +1400,8 @@ position is kept outside React.
   renders the tab's own component inside `PrintModeContext`; `TableGrid` and `CueGrid`
   build their saved view as usual (`useViewConfig`, which now also returns `viewId`) and
   return `<PrintTable>` instead of the grid: the view's visible columns
-  (`formatValue`), groups, filters, sorts and color rules (`rowColors`). Each group is its
+  (`formatValue`), groups, filters, live sort (`sortRows` within each group, like the grid and
+  the CSV export) and color rules (`rowColors`); counts leave out section dividers. Each group is its
   own table with the group title and column headers in `<thead>`, so they repeat on every
   printed page. Landscape by default (`@page { size }` from `PrintShell`'s
   `orientation`; a Sheet toggle, `?orient=portrait`); number-like columns (cue number,
@@ -1414,10 +1422,10 @@ position is kept outside React.
   person) and **Notes by cue** (`preset=by-cue`: cue headings in show order, a note under
   each of its cues, "No cue" last); `session` absent = all sessions (pure logic in
   `presets/notes.ts`). **Distribute notes** (by person): per assignee a `mailto:` (their
-  People email; subject "<show> notes – <session>"; the notes as text, capped at 1,500
-  characters; plus that person's own share link (`options: {session, person}`, enforced
+  People email; subject "<show> notes – <session>"; the notes as text, shortened
+  (and saying so) to keep the whole encoded link within 2,000 characters (`MAILTO_MAX`); plus that person's own share link (`options: {session, person}`, enforced
   by the server) when this browser knows one; editors create the missing ones there, one
-  per recipient) and "Print only theirs". Numbers (cue, P) never wrap (`data-num`). **Content list** (`content?preset=content`: small thumbnail, name, current
+  per recipient, each remembered as it's made so a retry makes only the rest) and "Print only theirs". Numbers (cue, P) never wrap (`data-num`). **Content list** (`content?preset=content`: small thumbnail, name, current
   version, status, scene, cues, surfaces; by scene) and **Surface sheet**
   (`surfaces?preset=surfaces`: a card per surface with its image, size in m and ft-in,
   pixels, PPI, aspect, regions). ⌘K: "Print notes by person/cue (<current session>)",
@@ -1488,7 +1496,7 @@ position is kept outside React.
   the snapshot/socket/file URLs work unchanged), with a viewer `Workspace` and
   `ShareContext` (`features/share/context.ts`): a `view` link is the tab's component in
   print mode (`PrintTable`) keeping the viewer's theme, with "Live", the theme toggle and a
-  read-only row expand (`share-open-row` → `share-row-details`); a `print` link is the
+  read-only row expand (`share-open-row` → `share-row-details`, live); a `print` link is the
   layout (light). No Back link, tabs, panels or presence names. The target's URL
   parameters (`view`, `layout`, `preset`, `session`, `person`) are put in the URL (the
   link's values win); the session/person pickers hide when the link fixes them. At
@@ -2002,7 +2010,8 @@ position is kept outside React.
   (creation stamps). **No native dialogs on the delete path**: a table that must always
   ask or say more uses `TableConfig.deleteConfirm(views) → {always?, message?}` (DataGrid
   `deleteConfirm`), shown in the grid's strip; Scenes: always, "Delete scene 101 Open? Its
-  4 cues move to Unassigned." (`sceneDeleteMessage`). e2e asserts no `dialog` fires.
+  4 cues move to Unassigned." (`sceneDeleteMessage`); Surfaces: always, naming regions left without a parent
+  (`surfaceDeleteMessage`). e2e asserts no `dialog` fires.
   **Batches**: bulk edits, the bar, deletes and `TableGrid`/`CueGrid` `send`
   go through `mutateInBatches` (`shared/ops.ts`): one atomic batch up to 1000 ops (the
   server's `MAX_OPS_PER_REQUEST`), else consecutive ≤ 1000-op batches (not atomic as a
