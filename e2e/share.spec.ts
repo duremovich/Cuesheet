@@ -163,7 +163,9 @@ test("share a print layout: SM cue sheet, light, without signing in", async ({ b
   expect(await overflow()).toBeLessThanOrEqual(0);
 
   // A live view link fits the phone too (wide tables scroll inside their own box).
+  // (Focus is still in Show settings after making a link, so Escape closes it.)
   await owner.keyboard.press("Escape");
+  await expect(owner.getByTestId("sharing")).toHaveCount(0);
   const live = await createLink(owner, "Cues · All cues");
   await viewer.goto(live);
   await expect(viewer.getByTestId("share-open-row").first()).toBeVisible();

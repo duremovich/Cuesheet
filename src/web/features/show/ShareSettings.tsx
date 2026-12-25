@@ -247,7 +247,8 @@ export function SharingSection() {
             <input name="label" placeholder="e.g. For the SM" aria-label="Label" maxLength={200} />
           </label>
         </div>
-        <button type="submit" disabled={creating}>
+        {/* Not `disabled`: that drops the focus, and Escape then no longer closes the panel. */}
+        <button type="submit" aria-disabled={creating}>
           Create link
         </button>
       </form>
