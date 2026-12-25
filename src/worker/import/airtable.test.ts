@@ -1,5 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import {
+  CUSTOM_FIELD_TYPES,
+  type CustomFieldOptions,
+  type CustomFieldType,
+  checkCustomValue,
+  isStoredType,
+} from "../../shared/custom-fields";
 import type { CreateOp, LinkOp, Op } from "../../shared/ops";
 import {
   buildAirtableImport,
@@ -184,4 +191,68 @@ describe("Airtable import: surfaces", () => {
       ]),
     );
   });
+});
+
+describe("cells that don't fit their column's type", () => {
+  const long = "x".repeat(201);
+  const cells = [
+    "TBD",
+    "see notes, or ask",
+    "http://",
+    "https://example.com/a",
+    "https://a.com\nhttps://b.com",
+    `https://example.com/${"y".repeat(2100)}`,
+    "-4",
+    "1e999",
+    "99999 m",
+    "0x0",
+    "1920x1080",
+    "9/31/2026",
+    "9/30/2026 25:00",
+    "1:99:00",
+    "01:00:99:00",
+    "14'9",
+    long,
+    "z".repeat(100_001),
+    // More different values than a select may have choices.
+    ...Array.from({ length: 210 }, (_, i) => `v${i}`),
+  ];
+  const quote = (v: string) => `"${v.replaceAll('"', '""')}"`;
+  const text = ["Name,Extra", ...cells.map((v, i) => `r${i},${quote(v)}`)].join("\n");
+
+  it.each(CUSTOM_FIELD_TYPES.filter(isStoredType))(
+    "%s: every imported value is one the engine takes; the rest are empty and counted",
+    (type: CustomFieldType) => {
+      const plan = buildAirtableImport(
+        [{ name: "Gear-Grid view.csv", text }],
+        {},
+        { mapping: { tables: [{ file: "Gear-Grid view.csv", types: { Extra: type } }] } },
+      );
+      const field = creates(plan.ops, "custom_fields").find((f) => f.fields.label === "Extra");
+      const def = {
+        type,
+        key: "extra",
+        label: "Extra",
+        options: field?.fields.options as CustomFieldOptions,
+      };
+      for (const c of (def.options.choices ?? []) as { value: string }[]) {
+        expect(c.value.length).toBeLessThanOrEqual(200);
+      }
+      const rows = creates(plan.ops, "custom_rows");
+      expect(rows).toHaveLength(cells.length);
+      let empty = 0;
+      for (const r of rows) {
+        const custom = r.fields.custom as Record<string, unknown>;
+        if (!("extra" in custom)) empty++;
+        else expect(checkCustomValue(def, custom.extra)).not.toHaveProperty("error");
+      }
+      const counted = plan.warnings.find((w) => w.startsWith("Gear: Extra: "));
+      expect(counted ?? "").toBe(
+        empty
+          ? `Gear: Extra: ${empty} ${empty === 1 ? "value" : "values"} couldn't be read as ${type}; left empty`
+          : "",
+      );
+      if (type === "url") expect(empty).toBe(cells.length - 1);
+    },
+  );
 });

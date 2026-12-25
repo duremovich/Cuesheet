@@ -14,10 +14,11 @@ import {
   type ShowSettings,
   type SnapshotResponse,
 } from "../../shared/ops";
-import { compareOrder, effectivePlacement, orderKeyFor } from "../../shared/order";
+import { compareOrder, effectivePlacement, orderIndex, orderKeyFor } from "../../shared/order";
 import { pageForBlock } from "../../shared/script";
 import {
   type AnyRow,
+  type AttachmentRow,
   type ContentVersionRow,
   type CueAnchorRow,
   type CustomFieldRow,
@@ -173,13 +174,17 @@ function sortIds(rows: RowMap, ids: string[]): string[] {
   );
 }
 
-/** Rows of an ordered table in show order, as {id, order_key} (for orderKeyFor). */
-function keyed(data: ShowData, table: OrderedTableName) {
+/** An ordered table's `OrderIndex` (for orderKeyFor). `excludeId`: the row being moved. */
+function indexOf(data: ShowData, table: OrderedTableName, excludeId?: string) {
   const rows = data.tables[table] as RowMap;
-  return data.order[table].map(
-    (id) => rows.get(id) as unknown as { id: string; order_key: string; scene_id?: string | null },
+  return orderIndex(
+    data.order[table],
+    (id) => rows.get(id) as unknown as Placed | undefined,
+    excludeId,
   );
 }
+
+type Placed = { id: string; order_key: string; scene_id?: string | null };
 
 function linkFieldName(spec: LinkSpec): string {
   for (const [name, s] of Object.entries(LINKS)) {
@@ -202,11 +207,12 @@ export class LocalOpError extends Error {}
  */
 export function resolveLocal(data: ShowData, ops: AnyOp[], ctx: LocalContext): AnyResolvedOp[] {
   const out: AnyResolvedOp[] = [];
-  let state = data;
+  // One working copy for the whole batch: each op sees the ones before it.
+  const { state, apply, holders } = draft(data);
   for (const requested of ops) {
     if (isMetaOp(requested)) {
       // Resolves to itself (the server validates the unit).
-      state = applyResolved(state, [requested]);
+      apply([requested]);
       out.push(requested);
       continue;
     }
@@ -215,33 +221,33 @@ export function resolveLocal(data: ShowData, ops: AnyOp[], ctx: LocalContext): A
       // Renamed select choices: the rows' values follow first (like the server).
       const { renames, ...rest } = op.fields;
       const more = renameOps(state, op.id, renames, ctx);
-      state = applyResolved(state, more);
+      apply(more);
       out.push(...more);
       op = { ...op, fields: rest };
     }
-    const resolved = resolveOne(state, op, ctx);
-    state = applyResolved(state, resolved);
+    const resolved = resolveOne(state, holders, op, ctx);
+    apply(resolved);
     out.push(...resolved);
     if (op.table === "views" && (op.op === "create" || op.op === "update")) {
       const cleared = clearOtherDefaults(state, op.id, ctx);
-      state = applyResolved(state, cleared);
+      apply(cleared);
       out.push(...cleared);
     }
     if (op.table === "content_versions") {
-      const more = versionFollowUps(state, op, ctx);
-      state = applyResolved(state, more);
+      const more = versionFollowUps(state, holders, op, ctx);
+      apply(more);
       out.push(...more);
     }
     if (op.table === "cue_anchors" || op.table === "scripts") {
       const more = scriptFollowUps(state, op, ctx);
-      state = applyResolved(state, more);
+      apply(more);
       out.push(...more);
     }
     if (op.table === "custom_fields" && op.op === "update") {
       const before = data.tables.custom_fields.get(op.id);
       const after = state.tables.custom_fields.get(op.id);
       const more = before && after ? refitOps(state, before, after, ctx) : [];
-      state = applyResolved(state, more);
+      apply(more);
       out.push(...more);
     }
   }
@@ -328,14 +334,13 @@ function refitOps(
 
 /** Updates that remove a key (or one linked id) from rows' custom values. */
 function customValueOps(
-  data: ShowData,
-  fieldTable: string,
+  rows: { table: TableName; row: AnyRow }[],
   key: string,
   stamp: { updated_at: number; updated_by: string },
   removeId?: string,
 ): ResolvedOp[] {
   const out: ResolvedOp[] = [];
-  for (const { table, row } of rowsWithKey(data, fieldTable, key)) {
+  for (const { table, row } of rows) {
     const custom = { ...row.custom };
     if (removeId !== undefined) {
       const list = custom[key];
@@ -417,17 +422,20 @@ function cuePageOps(
  * Like the server: a version that became current un-currents its siblings (deleting the
  * current version promotes the newest remaining one: see the delete case).
  */
-function versionFollowUps(data: ShowData, op: Op, ctx: LocalContext): ResolvedOp[] {
+function versionFollowUps(
+  data: ShowData,
+  holders: Holders,
+  op: Op,
+  ctx: LocalContext,
+): ResolvedOp[] {
   if (op.op !== "create" && op.op !== "update") return [];
   const stamp = { updated_at: ctx.now, updated_by: ctx.userId };
-  const versions = data.tables.content_versions;
-  const v = versions.get(op.id);
+  const v = data.tables.content_versions.get(op.id);
+  const versions = v ? versionsOf(holders, v.content_id) : [];
   if (v && !v.is_current && op.op === "update" && op.fields.is_current === false) {
     // Un-currented: the newest other version takes over (the server refuses it when
     // there's no other).
-    const others = [...versions.values()].filter(
-      (o) => o.id !== v.id && o.content_id === v.content_id,
-    );
+    const others = versions.filter((o) => o.id !== v.id);
     if (others.some((o) => o.is_current)) return [];
     const next = others.sort((a, b) => compareVersionAge(b, a))[0];
     return next
@@ -443,8 +451,8 @@ function versionFollowUps(data: ShowData, op: Op, ctx: LocalContext): ResolvedOp
   }
   if (!v?.is_current) return [];
   const out: ResolvedOp[] = [];
-  for (const o of versions.values()) {
-    if (o.id !== v.id && o.content_id === v.content_id && o.is_current) {
+  for (const o of versions) {
+    if (o.id !== v.id && o.is_current) {
       out.push({
         op: "update",
         table: "content_versions",
@@ -457,10 +465,10 @@ function versionFollowUps(data: ShowData, op: Op, ctx: LocalContext): ResolvedOp
 }
 
 /** The content's version that becomes current when `deleted` (the current one) goes. */
-function promotedVersion(data: ShowData, deleted: ContentVersionRow): ContentVersionRow | null {
+function promotedVersion(holders: Holders, deleted: ContentVersionRow): ContentVersionRow | null {
   let best: ContentVersionRow | null = null;
-  for (const o of data.tables.content_versions.values()) {
-    if (o.id === deleted.id || o.content_id !== deleted.content_id) continue;
+  for (const o of versionsOf(holders, deleted.content_id)) {
+    if (o.id === deleted.id) continue;
     if (!best || compareVersionAge(o, best) > 0) best = o;
   }
   return best;
@@ -501,7 +509,7 @@ function clearOtherDefaults(data: ShowData, id: string, ctx: LocalContext): Reso
   return out;
 }
 
-function resolveOne(data: ShowData, op: Op, ctx: LocalContext): ResolvedOp[] {
+function resolveOne(data: ShowData, holders: Holders, op: Op, ctx: LocalContext): ResolvedOp[] {
   const rows = data.tables[op.table] as RowMap;
   const stamp = { updated_at: ctx.now, updated_by: ctx.userId };
   switch (op.op) {
@@ -526,8 +534,7 @@ function resolveOne(data: ShowData, op: Op, ctx: LocalContext): ResolvedOp[] {
       if (op.table === "content_versions") {
         let max = 0;
         let hasCurrent = false;
-        for (const v of data.tables.content_versions.values()) {
-          if (v.content_id !== fields.content_id) continue;
+        for (const v of versionsOf(holders, fields.content_id as string)) {
           max = Math.max(max, v.position ?? 0);
           hasCurrent ||= v.is_current;
         }
@@ -535,7 +542,7 @@ function resolveOne(data: ShowData, op: Op, ctx: LocalContext): ResolvedOp[] {
         if (!hasCurrent) fields.is_current = true;
       }
       if (isOrderedTable(op.table)) {
-        const rows = keyed(data, op.table);
+        const rows = indexOf(data, op.table);
         const hasScene = "scene_id" in FIELDS[op.table];
         const sceneId = hasScene
           ? ((fields.scene_id as string | null | undefined) ?? null)
@@ -562,7 +569,7 @@ function resolveOne(data: ShowData, op: Op, ctx: LocalContext): ResolvedOp[] {
     }
     case "move": {
       if (!rows.has(op.id)) throw new LocalOpError(`${op.table} ${op.id} not found`);
-      const order_key = orderKeyFor(keyed(data, op.table), op, op.id);
+      const order_key = orderKeyFor(indexOf(data, op.table, op.id), op);
       return [{ op: "move", table: op.table, id: op.id, fields: { order_key, ...stamp } }];
     }
     case "link": {
@@ -581,9 +588,9 @@ function resolveOne(data: ShowData, op: Op, ctx: LocalContext): ResolvedOp[] {
     case "delete": {
       const row = rows.get(op.id);
       if (!row) throw new LocalOpError(`${op.table} ${op.id} not found`);
-      const out = [...cascade(data, op.table, op.id, stamp), op];
+      const out = [...cascade(data, holders, op.table, op.id, stamp), op];
       if (op.table === "content_versions" && (row as ContentVersionRow).is_current) {
-        const next = promotedVersion(data, row as ContentVersionRow);
+        const next = promotedVersion(holders, row as ContentVersionRow);
         if (next) {
           out.push({
             op: "update",
@@ -626,6 +633,7 @@ function resolveOne(data: ShowData, op: Op, ctx: LocalContext): ResolvedOp[] {
 /** The explicit ops the server emits before a delete (same order as the op engine). */
 function cascade(
   data: ShowData,
+  holders: Holders,
   table: TableName,
   id: string,
   stamp: { updated_at: number; updated_by: string },
@@ -636,7 +644,7 @@ function cascade(
     | undefined;
   if (table === "custom_fields" && row) {
     const f = row as unknown as CustomFieldRow;
-    out.push(...customValueOps(data, f.table, f.key, stamp));
+    out.push(...customValueOps(rowsWithKey(data, f.table, f.key), f.key, stamp));
     if (f.type === "attachment") {
       for (const a of data.tables.attachments.values()) {
         if (a.field !== f.key) continue;
@@ -651,7 +659,7 @@ function cascade(
     const ref = customTableRef(id);
     for (const f of data.tables.custom_fields.values()) {
       if (f.table === ref || f.options.target === ref) {
-        out.push(...cascade(data, "custom_fields", f.id, stamp), {
+        out.push(...cascade(data, holders, "custom_fields", f.id, stamp), {
           op: "delete",
           table: "custom_fields",
           id: f.id,
@@ -666,7 +674,7 @@ function cascade(
   if (target) {
     for (const f of data.tables.custom_fields.values()) {
       if (f.type === "link" && f.options.target === target) {
-        out.push(...customValueOps(data, f.table, f.key, stamp, id));
+        out.push(...customValueOps(holders.custom(f, id), f.key, stamp, id));
       }
     }
   }
@@ -677,39 +685,30 @@ function cascade(
       for (const t of targets) out.push({ op: "unlink", table, id, field, targetId: t });
     }
     if (spec.to === table) {
-      for (const [from, targets] of data.joins[spec.key]) {
-        if (targets.includes(id)) {
-          out.push({ op: "unlink", table: spec.from, id: from, field, targetId: id });
-        }
+      for (const from of holders.links(spec, id)) {
+        out.push({ op: "unlink", table: spec.from, id: from, field, targetId: id });
       }
     }
   }
   for (const other of TABLE_NAMES) {
     for (const [name, spec] of Object.entries(FIELDS[other]) as [string, FieldSpec][]) {
       if (spec.type !== "ref" || spec.ref !== table) continue;
-      for (const row of (data.tables[other] as RowMap).values()) {
-        if ((row as unknown as Record<string, unknown>)[name] === id) {
-          if (spec.cascade) {
-            out.push(...cascade(data, other, row.id, stamp), {
-              op: "delete",
-              table: other,
-              id: row.id,
-            });
-          } else {
-            out.push({
-              op: "update",
-              table: other,
-              id: row.id,
-              fields: { [name]: null, ...stamp },
-            });
-          }
+      for (const row of holders.refs(other, name, id)) {
+        if (spec.cascade) {
+          out.push(...cascade(data, holders, other, row.id, stamp), {
+            op: "delete",
+            table: other,
+            id: row.id,
+          });
+        } else {
+          out.push({ op: "update", table: other, id: row.id, fields: { [name]: null, ...stamp } });
         }
       }
     }
   }
   if (table !== "attachments" && table !== "custom_fields") {
-    const files = [...data.tables.attachments.values()]
-      .filter((a) => a.table === table && a.record_id === id)
+    const files = (holders.refs("attachments", "record_id", id) as AttachmentRow[])
+      .filter((a) => a.table === table)
       .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.id < b.id ? -1 : 1));
     for (const f of files) out.push({ op: "delete", table: "attachments", id: f.id });
   }
@@ -722,10 +721,68 @@ function cascade(
  */
 export function applyResolved(data: ShowData, ops: readonly AnyResolvedOp[]): ShowData {
   if (ops.length === 0) return data;
-  let meta = data.meta;
+  const { state, apply } = draft(data);
+  apply(ops);
+  return state;
+}
+
+/** Who points at a record, as the working copy is now (see `draft`). */
+interface Holders {
+  /** Rows of `table` whose `field` is `id`. */
+  refs(table: TableName, field: string, id: string): AnyRow[];
+  /** From-ids linked to `id` through a join. */
+  links(spec: LinkSpec, id: string): string[];
+  /** Rows whose custom link field `f` lists `id`. */
+  custom(f: CustomFieldRow, id: string): { table: TableName; row: AnyRow }[];
+}
+
+/**
+ * Target id → the ids that point, or pointed, at it: built once per batch when first asked
+ * for, so deleting many records doesn't search every row for each. Later writes only add;
+ * whoever reads it checks that the pointer is still there.
+ */
+class HolderIndex {
+  private readonly ids = new Map<unknown, Set<string>>();
+  /** `targets`: what a written row (its table and fields) points at. */
+  constructor(private readonly targets: (table: TableName, fields: unknown) => unknown[]) {}
+
+  add(target: unknown, holder: string): void {
+    if (typeof target !== "string") return;
+    const set = this.ids.get(target);
+    if (set) set.add(holder);
+    else this.ids.set(target, new Set([holder]));
+  }
+
+  note(table: TableName, id: string, fields: unknown): void {
+    for (const t of this.targets(table, fields)) this.add(t, id);
+  }
+
+  get(target: string): string[] {
+    return [...(this.ids.get(target) ?? [])];
+  }
+}
+
+/** A content item's versions. */
+function versionsOf(holders: Holders, contentId: string | null): ContentVersionRow[] {
+  return contentId === null
+    ? []
+    : (holders.refs("content_versions", "content_id", contentId) as ContentVersionRow[]);
+}
+
+/**
+ * A working copy of `data` that `apply` changes in place. Each table, order list and join map
+ * is copied once, when first touched, so `data` never changes and a batch costs one copy
+ * however many ops it has.
+ */
+function draft(data: ShowData): {
+  state: ShowData;
+  apply: (ops: readonly AnyResolvedOp[]) => void;
+  holders: Holders;
+} {
   const tables: Tables = { ...data.tables };
   const order = { ...data.order };
   const joins = { ...data.joins };
+  const state: ShowData = { ...data, tables, order, joins };
   const touchedTables = new Set<TableName>();
   const touchedOrder = new Set<OrderedTableName>();
   const touchedJoins = new Set<JoinName>();
@@ -744,60 +801,129 @@ export function applyResolved(data: ShowData, ops: readonly AnyResolvedOp[]): Sh
     }
     return joins[k];
   };
-  const reorder = (t: TableName, id: string, removeOnly = false) => {
-    if (!isOrderedTable(t)) return;
-    if (!touchedOrder.has(t)) {
-      order[t] = [...data.order[t]];
-      touchedOrder.add(t);
+  const indexes = new Map<string, HolderIndex>();
+  const index = (name: string, build: () => HolderIndex): HolderIndex => {
+    let ix = indexes.get(name);
+    if (!ix) {
+      ix = build();
+      indexes.set(name, ix);
     }
+    return ix;
+  };
+  const holders: Holders = {
+    refs: (table, field, id) => {
+      const rows = tables[table] as RowMap;
+      const target = (row: unknown) => (row as Record<string, unknown>)[field];
+      const ix = index(`refs ${table}.${field}`, () => {
+        const made = new HolderIndex((t, fields) => (t === table ? [target(fields)] : []));
+        for (const row of rows.values()) made.add(target(row), row.id);
+        return made;
+      });
+      return ix.get(id).flatMap((from) => {
+        const row = rows.get(from);
+        return row && target(row) === id ? [row] : [];
+      });
+    },
+    links: (spec, id) => {
+      const ix = index(`links ${spec.key}`, () => {
+        const made = new HolderIndex(() => []);
+        for (const [from, targets] of joins[spec.key]) for (const t of targets) made.add(t, from);
+        return made;
+      });
+      return ix.get(id).filter((from) => joins[spec.key].get(from)?.includes(id));
+    },
+    custom: (f, id) => {
+      const table = (f.table.startsWith("custom:") ? "custom_rows" : f.table) as TableName;
+      const targets = (row: unknown) => {
+        const list = (row as { custom?: Record<string, unknown> }).custom?.[f.key];
+        return Array.isArray(list) ? list : [];
+      };
+      const ix = index(`custom ${f.table}.${f.key}`, () => {
+        const made = new HolderIndex((t, fields) => (t === table ? targets(fields) : []));
+        for (const { row } of rowsWithKey(state, f.table, f.key)) {
+          for (const t of targets(row)) made.add(t, row.id);
+        }
+        return made;
+      });
+      return ix.get(id).flatMap((from) => {
+        const row = (tables[table] as RowMap).get(from);
+        if (!row || !targets(row).includes(id)) return [];
+        return fieldTableOf(table, row as { table_id?: unknown }) === f.table
+          ? [{ table, row }]
+          : [];
+      });
+    },
+  };
+  const placed = (t: TableName, id: string) => (tables[t] as RowMap).get(id) as unknown as Placed;
+  /** Where a row is, or would go, in an ordered table's list (binary search). */
+  const search = (t: OrderedTableName, row: Placed): number => {
     const list = order[t];
-    const i = list.indexOf(id);
-    if (i >= 0) list.splice(i, 1);
-    if (removeOnly) return;
-    const rows = tables[t] as RowMap;
-    const row = rows.get(id) as unknown as { id: string; order_key: string };
-    // Binary search for the insertion point.
     let lo = 0;
     let hi = list.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      const other = rows.get(list[mid] as string) as unknown as { id: string; order_key: string };
-      if (compareOrder(other, row) < 0) lo = mid + 1;
+      if (compareOrder(placed(t, list[mid] as string), row) < 0) lo = mid + 1;
       else hi = mid;
     }
-    list.splice(lo, 0, id);
+    return lo;
+  };
+  const orderList = (t: OrderedTableName) => {
+    if (!touchedOrder.has(t)) {
+      order[t] = [...data.order[t]];
+      touchedOrder.add(t);
+    }
+    return order[t];
+  };
+  /** Take a row out of the order; call before it changes or goes. */
+  const unplace = (t: TableName, id: string) => {
+    const row = placed(t, id);
+    if (!isOrderedTable(t) || !row) return;
+    const at = search(t, row);
+    const i = order[t][at] === id ? at : order[t].indexOf(id);
+    if (i >= 0) orderList(t).splice(i, 1);
+  };
+  const place = (t: TableName, id: string) => {
+    if (isOrderedTable(t)) orderList(t).splice(search(t, placed(t, id)), 0, id);
   };
 
-  for (const op of ops) {
-    switch (op.op) {
-      case "meta":
-        meta = { ...meta, ...op.fields };
-        break;
-      case "create": {
-        const map = tableMap(op.table);
-        map.set(op.id, { ...op.fields, id: op.id } as unknown as AnyRow);
-        reorder(op.table, op.id);
-        break;
-      }
-      case "update":
-      case "move": {
-        const map = tableMap(op.table);
-        const row = map.get(op.id);
-        if (!row) break;
-        map.set(op.id, { ...row, ...op.fields, id: op.id } as AnyRow);
-        if ("order_key" in op.fields) reorder(op.table, op.id);
-        break;
-      }
-      case "delete": {
-        const map = tableMap(op.table);
-        if (!map.delete(op.id)) break;
-        reorder(op.table, op.id, true);
-        // Belt and braces: drop any join rows still pointing at it.
-        for (const spec of Object.values(LINKS) as LinkSpec[]) {
-          if (spec.from === op.table && joins[spec.key].has(op.id)) joinMap(spec.key).delete(op.id);
-          if (spec.to === op.table) {
-            for (const [from, targets] of joins[spec.key]) {
-              if (targets.includes(op.id)) {
+  const apply = (ops: readonly AnyResolvedOp[]) => {
+    for (const op of ops) {
+      switch (op.op) {
+        case "meta":
+          state.meta = { ...state.meta, ...op.fields };
+          break;
+        case "create": {
+          const map = tableMap(op.table);
+          unplace(op.table, op.id); // replayed over a state that has it already
+          map.set(op.id, { ...op.fields, id: op.id } as unknown as AnyRow);
+          for (const ix of indexes.values()) ix.note(op.table, op.id, op.fields);
+          place(op.table, op.id);
+          break;
+        }
+        case "update":
+        case "move": {
+          const map = tableMap(op.table);
+          const row = map.get(op.id);
+          if (!row) break;
+          const moves = "order_key" in op.fields;
+          if (moves) unplace(op.table, op.id);
+          map.set(op.id, { ...row, ...op.fields, id: op.id } as AnyRow);
+          for (const ix of indexes.values()) ix.note(op.table, op.id, op.fields);
+          if (moves) place(op.table, op.id);
+          break;
+        }
+        case "delete": {
+          const map = tableMap(op.table);
+          if (!map.has(op.id)) break;
+          unplace(op.table, op.id);
+          map.delete(op.id);
+          // Belt and braces: drop any join rows still pointing at it.
+          for (const spec of Object.values(LINKS) as LinkSpec[]) {
+            if (spec.from === op.table && joins[spec.key].has(op.id))
+              joinMap(spec.key).delete(op.id);
+            if (spec.to === op.table) {
+              for (const from of holders.links(spec, op.id)) {
+                const targets = joins[spec.key].get(from) ?? [];
                 joinMap(spec.key).set(
                   from,
                   targets.filter((t) => t !== op.id),
@@ -805,32 +931,33 @@ export function applyResolved(data: ShowData, ops: readonly AnyResolvedOp[]): Sh
               }
             }
           }
+          break;
         }
-        break;
-      }
-      case "link": {
-        const spec = linkSpec(op.table, op.field);
-        if (!spec) break;
-        const map = joinMap(spec.key);
-        const current = map.get(op.id) ?? [];
-        if (current.includes(op.targetId)) break;
-        const next = [...current];
-        next.splice(Math.min(op.position, next.length), 0, op.targetId);
-        map.set(op.id, next);
-        break;
-      }
-      case "unlink": {
-        const spec = linkSpec(op.table, op.field);
-        if (!spec) break;
-        const map = joinMap(spec.key);
-        const current = map.get(op.id);
-        if (!current?.includes(op.targetId)) break;
-        const next = current.filter((t) => t !== op.targetId);
-        if (next.length) map.set(op.id, next);
-        else map.delete(op.id);
-        break;
+        case "link": {
+          const spec = linkSpec(op.table, op.field);
+          if (!spec) break;
+          const map = joinMap(spec.key);
+          const current = map.get(op.id) ?? [];
+          if (current.includes(op.targetId)) break;
+          const next = [...current];
+          next.splice(Math.min(op.position, next.length), 0, op.targetId);
+          map.set(op.id, next);
+          indexes.get(`links ${spec.key}`)?.add(op.targetId, op.id);
+          break;
+        }
+        case "unlink": {
+          const spec = linkSpec(op.table, op.field);
+          if (!spec) break;
+          const map = joinMap(spec.key);
+          const current = map.get(op.id);
+          if (!current?.includes(op.targetId)) break;
+          const next = current.filter((t) => t !== op.targetId);
+          if (next.length) map.set(op.id, next);
+          else map.delete(op.id);
+          break;
+        }
       }
     }
-  }
-  return { ...data, tables, order, joins, meta };
+  };
+  return { state, apply, holders };
 }

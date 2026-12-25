@@ -54,7 +54,7 @@ function copiedCustom(
   return Object.fromEntries(Object.entries(custom).filter(([k]) => keep.has(k)));
 }
 
-/** A view config without the given record ids (filters on scenes that weren't copied). */
+/** A view config without the given record ids (filters on records that weren't copied). */
 function withoutIds(config: unknown, drop: ReadonlySet<string>): unknown {
   if (drop.size === 0 || !config || typeof config !== "object") return config;
   const c = config as { filters?: unknown; colorRules?: unknown };
@@ -67,7 +67,20 @@ function withoutIds(config: unknown, drop: ReadonlySet<string>): unknown {
           if (Array.isArray(v)) {
             const kept = v.filter((x) => !(typeof x === "string" && drop.has(x)));
             if (kept.length === 0 && v.length > 0) return [];
-            return [{ ...f, value: kept }];
+            const labels = (f as { labels?: Record<string, string> }).labels;
+            return [
+              {
+                ...f,
+                value: kept,
+                ...(labels
+                  ? {
+                      labels: Object.fromEntries(
+                        Object.entries(labels).filter(([id]) => !drop.has(id)),
+                      ),
+                    }
+                  : {}),
+              },
+            ];
           }
           return [f];
         })
@@ -223,7 +236,10 @@ export function cloneOps(
   // views make way for the copies of a table that has any.
   const views: AnyOp[] = [];
   const shared = t.views.filter((v) => v.owner_user_id === null);
-  const dropped = new Set(opts.includeScenes ? [] : t.scenes.map((s) => s.id));
+  // Records that stay behind (people, content, cues…; scenes when not included).
+  const dropped = new Set(
+    Object.values(t).flatMap((rows) => rows.flatMap((r) => (ids.has(r.id) ? [] : [r.id]))),
+  );
   for (const v of shared) {
     const table = mapTable(v.table);
     if (!table) continue;

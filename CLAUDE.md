@@ -177,7 +177,11 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   its scene (cues/content), then the end of the table (`effectivePlacement` in
   `shared/order.ts`, used by client and server); resolved creates carry the `placement`
   actually used. Concurrent inserts after the same row: both kept; the one applied second
-  lands directly after the anchor, before the first. Field names on the wire are the snake_case storage names; row types are in
+  lands directly after the anchor, before the first. **No whole-table reads per op**: neighbours
+  come from an `OrderIndex` (`shared/order.ts`; SQL indexes in the DO, binary search in the
+  client), and who links to a deleted record from an index built once per batch
+  (`rowsLinking` in the engine; `draft`'s `Holders` in `show-state.ts`, the batch's one
+  working copy). Field names on the wire are the snake_case storage names; row types are in
   `src/shared/tables.ts`. `GET /snapshot` returns everything (ordered tables sorted by
   `order_key`, then `id`); `GET /history?table=&id=&limit=` returns changes newest first
   with `userName`. Order keys are compared as plain strings (byte order), never
@@ -304,7 +308,8 @@ Before finishing any task: `pnpm check && pnpm e2e`.
 - **Airtable import** (`POST /api/shows/:id/import/airtable`, multipart CSV files; editors
   and owners; 4 MB max). A show that already has rows in any core or custom table gets 409
   `{error:"Show already has data"}` unless the request has `?append=1` (the UI asks for
-  confirmation first; appended rows are added, not merged). Files are recognised by
+  confirmation first, and again if data arrives while the preview is open; appended rows are
+  added, not merged). Files are recognised by
   Airtable's `<Table>-<View>.csv` name or by their
   headers; the five core tables and Surfaces are imported, every other CSV becomes a
   custom table (M5a; see "Custom fields and custom tables" for types, the preview and
@@ -855,10 +860,11 @@ position is kept outside React.
   so a restore can't point a row at another object, record or size), checks the role
   against the original record (a commenter can only restore files on their own notes),
   and removes it from the list. The alarm (`ShowDO.alarm` → `purgeDeletedFiles(now)`,
-  `dueR2Deletes`) takes entries older than **24 h** (`R2_DELETE_DELAY_MS`) off the list
-  first (so a concurrent restore can no longer claim them), then deletes the file and its
-  thumbnail from R2, gives their bytes back to D1 `shows.storage_bytes` (only then), and
-  reschedules itself for the next one. So clients send deletes at once; Undo is offered for 8 s (the toast), and the
+  `dueR2Deletes`) first marks entries older than **24 h** (`R2_DELETE_DELAY_MS`) as being
+  purged (so a concurrent restore can no longer claim them), then deletes the file and its
+  thumbnail from R2, gives their bytes back to D1 `shows.storage_bytes` (only then), takes
+  them off the list and reschedules itself for the next one. If R2 or D1 fails they stay
+  marked and are retried after 10 min (`PURGE_RETRY_MS`). So clients send deletes at once; Undo is offered for 8 s (the toast), and the
   server would accept it for a day.
 - **Routes** (`routes/attachments.ts`, registered in `shows.ts` behind
   `requireMembership`): `POST /api/shows/:id/attachments/upload-url {table, recordId,
@@ -1141,7 +1147,8 @@ position is kept outside React.
   roman); `chooseLabels` (`extract/labels.ts`) picks per page the candidate of the form the
   labels share (`labelShape`: "#", "r-#-#"…; the form on most pages, weighted by how often
   it increases page to page), and among several the one that fits between its neighbours'
-  labels (`compareLabels`, natural order); so WG's p. 34 header "11.1.26   34" (a revision
+  labels (`compareLabels`, natural order); a page's only candidate is no label when the pages
+  either side are plain numbers n and n + 2 and it isn't between them; so WG's p. 34 header "11.1.26   34" (a revision
   date with no "WG") labels as 34. A losing candidate on the label's baseline is dropped
   (header matter), others stay text ("3" as dialogue near the bottom). Margin lines
   repeated on half the pages (≥ 3 pages; digits → "#") are dropped as running headers, and
@@ -1156,7 +1163,8 @@ position is kept outside React.
   bracketed or ≥ 60% italic by font name; dialogue after a name (lyric when shouty or caps
   that look sung); caps that look sung elsewhere → lyric; else other); confidence = share
   of pages with text. **DOCX** (`docx.ts`, JSZip imported lazily + regex tokenizer, no
-  DOM): text boxes (`w:txbxContent`, nested, and `mc:Fallback` copies) are stripped first;
+  DOM): text boxes (`w:txbxContent`, nested, and `mc:Fallback` copies) and tracked deletions
+  (`w:del`, `w:moveFrom`) are stripped first;
   paragraph style names → kinds; Word's `lastRenderedPageBreak`s → pages (else hard page
   breaks, including one at the end of a paragraph; else 40 blocks a page with a warning,
   `FALLBACK_BLOCKS_PER_PAGE`). **TXT/MD** (`text.ts`): blank-line paragraphs, a
@@ -1570,8 +1578,12 @@ position is kept outside React.
   expiresAt}`: admins anyone anywhere (404 for a missing show/team); everyone else only
   where they may add people, up to their own role (403 otherwise, also for a show or team
   they can't see). It answers the same **200** whether or not the email has an account
-  (accepting one for an existing account is refused); the one-step `…/people` routes do
-  tell (see "Teams"). **An invite never outlives its inviter's rights**: `GET` and accept
+  (only the invite's own page tells whoever holds the link: `hasAccount`); the one-step
+  `…/people` routes do tell (see "Teams"). **Accepting with an existing account**
+  (`joinExisting`): only signed in as the invited email (signed out 409 "Sign in…", another
+  account 403); never lowers a role, raises one only if the inviter may manage that member
+  now (409 otherwise). **An invite is used up only when it gives access**: account /
+  membership and claim are one D1 batch. **An invite never outlives its inviter's rights**: `GET` and accept
   re-check that the inviter could still make it (`inviterMayGrant`: same target and role
   under today's roles and invite policy; admins always) and answer the same 404 "invalid
   or used" otherwise, without counting a bad-token failure (the invite stays pending; a
@@ -1901,7 +1913,7 @@ position is kept outside React.
   request's `mapping` form field is an `ImportMapping`; keys stay unique against the
   show's fields. Cells are read with `csvValue` (the same parsers as the grid:
   multiselect comma-split, date, datetime, duration, timecode, measurement, pixel size);
-  unreadable cells are left empty and counted in one warning per column ("Gear: Length: 1
+  unreadable cells (and any value `checkCustomValue` would refuse) are left empty and counted in one warning per column ("Gear: Length: 1
   value couldn't be read as measurement; left empty"). **Custom rows count as data**
   (`ShowDO.hasData`): a second import without `?append=1` is a 409, as for core tables.
 
@@ -1952,7 +1964,7 @@ position is kept outside React.
   table through the op engine (`cloneOps`): the default unit, surfaces (regions' parents
   remapped), scenes + their surface links (unless `includeScenes: false`), custom tables
   (definitions only), custom fields (tables and link targets remapped), shared views
-  (record ids in configs remapped; filters on scenes that weren't copied are dropped; the
+  (record ids in configs remapped; filters on records that weren't copied are dropped; the
   seeded defaults of tables that get copies are deleted). **Scenes and surfaces keep
   their custom values**, minus link and attachment keys (their targets aren't copied).
   Never cues, notes, content, shots, attachments, the script or personal views. The D1

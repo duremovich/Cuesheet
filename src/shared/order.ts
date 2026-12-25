@@ -18,6 +18,59 @@ export function compareOrder(a: Keyed, b: Keyed): number {
 export class PlacementError extends Error {}
 
 /**
+ * What placing a row needs to know about an ordered table, in show order. Lookups rather than
+ * the list of rows, so a batch of a thousand placements doesn't read the whole table for
+ * each: the server answers them from its indexes, the client from its sorted ids
+ * (`orderIndex`). A row being moved is left out: it doesn't count as its own neighbour.
+ */
+export interface OrderIndex {
+  /** A row's key; undefined when there's no such row. */
+  key(id: string): string | undefined;
+  /** The lowest / highest key; null when there are no rows. */
+  first(): string | null;
+  last(): string | null;
+  /** The nearest key above / below one (rows sharing `key` are skipped). */
+  next(key: string): string | null;
+  prev(key: string): string | null;
+  /** The last row with this scene_id. */
+  lastInScene(sceneId: string | null): string | undefined;
+}
+
+/** An `OrderIndex` over ids sorted by `compareOrder`. `excludeId`: the row being moved. */
+export function orderIndex(
+  ids: readonly string[],
+  get: (id: string) => (Keyed & { scene_id?: string | null }) | undefined,
+  excludeId?: string,
+): OrderIndex {
+  const keyAt = (i: number) => get(ids[i] as string)?.order_key as string;
+  /** The first index whose key is above `key` (`orEqual`: or equal to it). */
+  const bound = (key: string, orEqual: boolean) => {
+    let lo = 0;
+    let hi = ids.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const k = keyAt(mid);
+      if (k > key || (orEqual && k === key)) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  };
+  const from = (i: number, step: 1 | -1) => {
+    const at = ids[i] === excludeId ? i + step : i;
+    return at >= 0 && at < ids.length ? keyAt(at) : null;
+  };
+  return {
+    key: (id) => (id === excludeId ? undefined : get(id)?.order_key),
+    first: () => from(0, 1),
+    last: () => from(ids.length - 1, -1),
+    next: (key) => from(bound(key, false), 1),
+    prev: (key) => from(bound(key, true) - 1, -1),
+    lastInScene: (sceneId) =>
+      ids.findLast((id) => id !== excludeId && (get(id)?.scene_id ?? null) === sceneId),
+  };
+}
+
+/**
  * Where a *create* actually goes when its neighbour no longer exists (e.g. another user
  * deleted it just before our batch arrived): a missing `after` falls back to `before` if
  * that still exists, then to the end of the new row's scene (`sceneId`, for cues and
@@ -25,83 +78,56 @@ export class PlacementError extends Error {}
  * A missing `before` falls back the same way. Placements that resolve are returned as is.
  */
 export function effectivePlacement(
-  rows: readonly (Keyed & { scene_id?: string | null })[],
+  rows: OrderIndex,
   placement: Placement,
   sceneId?: string | null,
 ): Placement {
   const exists = (id: string | null | undefined) =>
-    id === undefined || id === null || rows.some((r) => r.id === id);
+    id === undefined || id === null || rows.key(id) !== undefined;
   const { after, before } = placement;
   if (exists(after) && exists(before)) return placement;
   if (after != null && exists(after)) return { after };
   if (before != null && exists(before)) return { before };
   if (sceneId !== undefined) {
-    const last = rows.findLast((r) => (r.scene_id ?? null) === (sceneId ?? null));
-    if (last) return { after: last.id };
+    const last = rows.lastInScene(sceneId);
+    if (last !== undefined) return { after: last };
   }
   return {};
 }
 
 /**
- * The key for a row placed per `placement` among `rows` (in show order). `excludeId` is the
- * row being moved, which doesn't count as its own neighbour. Keys already in use are never
+ * The key for a row placed per `placement` among `rows`. Keys already in use are never
  * returned, so the server never gives two rows the same key. Two users inserting "after X"
  * at the same moment both keep their rows: the server applies them in turn, and the later
  * one gets a key between X and the earlier one, so it lands directly after X, before the
  * earlier insert.
  */
-export function orderKeyFor(
-  rows: readonly Keyed[],
-  placement: Placement,
-  excludeId?: string,
-): string {
-  const list = excludeId ? rows.filter((r) => r.id !== excludeId) : rows;
+export function orderKeyFor(rows: OrderIndex, placement: Placement): string {
   const { after, before } = placement;
   let lo: string | null;
   let hi: string | null;
   if (after !== undefined && after !== null) {
-    const i = list.findIndex((r) => r.id === after);
-    if (i < 0) throw new PlacementError(`after: no row ${after}`);
-    lo = list[i]?.order_key ?? null;
-    hi = nextDistinctKey(list, i);
+    lo = rows.key(after) ?? null;
+    if (lo === null) throw new PlacementError(`after: no row ${after}`);
+    hi = rows.next(lo);
     if (before !== undefined && before !== null) {
       // Both given: honour `before` too when it really is further down.
-      const j = list.findIndex((r) => r.id === before);
-      if (j < 0) throw new PlacementError(`before: no row ${before}`);
-      const b = list[j]?.order_key ?? null;
-      if (b !== null && lo !== null && b > lo && (hi === null || b < hi)) hi = b;
+      const b = rows.key(before);
+      if (b === undefined) throw new PlacementError(`before: no row ${before}`);
+      if (b > lo && (hi === null || b < hi)) hi = b;
     }
   } else if (after === null) {
     lo = null;
-    hi = list[0]?.order_key ?? null;
+    hi = rows.first();
   } else if (before !== undefined && before !== null) {
-    const j = list.findIndex((r) => r.id === before);
-    if (j < 0) throw new PlacementError(`before: no row ${before}`);
-    hi = list[j]?.order_key ?? null;
-    lo = prevDistinctKey(list, j);
+    hi = rows.key(before) ?? null;
+    if (hi === null) throw new PlacementError(`before: no row ${before}`);
+    lo = rows.prev(hi);
   } else {
-    lo = list.at(-1)?.order_key ?? null;
+    lo = rows.last();
     hi = null;
   }
   return generateKeyBetween(lo, hi);
-}
-
-function nextDistinctKey(list: readonly Keyed[], i: number): string | null {
-  const key = list[i]?.order_key;
-  for (let k = i + 1; k < list.length; k++) {
-    const next = list[k]?.order_key;
-    if (next !== undefined && next !== key) return next;
-  }
-  return null;
-}
-
-function prevDistinctKey(list: readonly Keyed[], j: number): string | null {
-  const key = list[j]?.order_key;
-  for (let k = j - 1; k >= 0; k--) {
-    const prev = list[k]?.order_key;
-    if (prev !== undefined && prev !== key) return prev;
-  }
-  return null;
 }
 
 /** `n` increasing keys after `lastKey` (for bulk appends such as import). */

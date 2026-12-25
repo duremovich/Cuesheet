@@ -29,6 +29,11 @@ export function canGrant(actor: TeamRole | Role, role: TeamRole | Role): boolean
   return GRANT_RANK[role] <= GRANT_RANK[actor];
 }
 
+/** Whether role `a` is strictly higher than `b`. */
+export function outranks(a: TeamRole | Role, b: TeamRole | Role): boolean {
+  return GRANT_RANK[a] > GRANT_RANK[b];
+}
+
 /** Team owner and admins manage every member but the owner. */
 export function isTeamManager(role: TeamRole | null | undefined): boolean {
   return role === "owner" || role === "admin";

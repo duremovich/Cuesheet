@@ -16,6 +16,7 @@ import {
 import { newId } from "../../src/shared/ids";
 import type { MutateResponse, Op, SnapshotResponse } from "../../src/shared/ops";
 import type { AttachmentRow } from "../../src/shared/tables";
+import { PURGE_RETRY_MS, type ShowDO } from "../../src/worker/do/ShowDO";
 import { parseRange } from "../../src/worker/routes/attachments";
 import { api, createShow, loginAdmin, newUser, post } from "./helpers";
 
@@ -640,6 +641,54 @@ describe("attachments", () => {
     ]);
     expect(late.status).toBe(403);
     await late.arrayBuffer();
+  });
+
+  it("a purge that fails is tried again; meanwhile the file can't be restored", async () => {
+    const { admin, showId, content } = await setup();
+    const up = await uploadFile(
+      showId,
+      admin,
+      { table: "content", recordId: content },
+      { name: "a.txt", type: "text/plain", bytes: new TextEncoder().encode("hello") },
+    );
+    const row = ((await up.put.json()) as { attachment: AttachmentRow }).attachment;
+    const stub = env.SHOW.get(env.SHOW.idFromName(showId));
+    await (
+      await mutate(showId, admin, [{ op: "delete", table: "attachments", id: row.id }])
+    ).arrayBuffer();
+    const restore = async () => {
+      const res = await mutate(showId, admin, [
+        { op: "create", table: "attachments", id: row.id, fields: restoreFields(row) },
+      ]);
+      await res.arrayBuffer();
+      return res.status;
+    };
+    const later = Date.now() + 25 * 60 * 60 * 1000;
+    // R2 fails once, then D1 does (after the file is gone).
+    for (const broken of [
+      { FILES: { delete: () => Promise.reject(new Error("R2 is down")) } },
+      { DB: { prepare: () => ({ bind: () => ({ run: () => Promise.reject(new Error("D1")) }) }) } },
+    ]) {
+      const alarm = await runInDurableObject(stub, async (instance, s) => {
+        const obj = instance as unknown as { env: Env };
+        const real = obj.env;
+        obj.env = { ...real, ...broken } as unknown as Env;
+        try {
+          expect(await (instance as ShowDO).purgeDeletedFiles(later)).toBe(0);
+        } finally {
+          obj.env = real;
+        }
+        return s.storage.getAlarm();
+      });
+      expect(alarm).toBe(later + PURGE_RETRY_MS);
+      expect(await pending(stub)).toEqual([row.id]);
+      expect(await used(showId)).toBe(row.size);
+      expect(await restore()).toBe(403);
+    }
+    expect(await runInDurableObject(stub, (i) => (i as ShowDO).purgeDeletedFiles(later))).toBe(1);
+    expect(await env.FILES.head(row.r2_key)).toBeNull();
+    expect(await used(showId)).toBe(0);
+    expect(await pending(stub)).toEqual([]);
   });
 
   it("Undo of a deleted note brings its photos back (commenter, own note)", async () => {

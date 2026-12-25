@@ -101,9 +101,22 @@ export function stripTextBoxes(xml: string): string {
   return depth === 0 ? out + noFallback.slice(last) : out;
 }
 
+/**
+ * Without tracked deletions: `w:del`, and `w:moveFrom` (the old place of moved text, whose
+ * new place is a `w:moveTo`; kept, it would import twice). Word's rendered page breaks in
+ * them stay: they mark the pages as printed.
+ */
+export function stripDeletions(xml: string): string {
+  return xml.replace(/<w:(del|moveFrom)(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/w:\1>/g, (s) =>
+    (s.match(/<w:lastRenderedPageBreak\/>/g) ?? []).join(""),
+  );
+}
+
 /** Paragraphs of `word/document.xml` with their breaks, style and italic share. */
 export function parseParagraphs(documentXml: string): Para[] {
-  const body = stripTextBoxes(/<w:body>([\s\S]*)<\/w:body>/.exec(documentXml)?.[1] ?? documentXml);
+  const body = stripDeletions(
+    stripTextBoxes(/<w:body>([\s\S]*)<\/w:body>/.exec(documentXml)?.[1] ?? documentXml),
+  );
   const out: Para[] = [];
   for (const m of body.matchAll(/<w:p\b[^>]*\/>|<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
     const inner = m[1] ?? "";

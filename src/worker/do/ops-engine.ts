@@ -29,7 +29,13 @@ import type {
   SnapshotResponse,
   UnlinkOp,
 } from "../../shared/ops";
-import { effectivePlacement, orderKeyFor, PlacementError } from "../../shared/order";
+import {
+  compareOrder,
+  effectivePlacement,
+  type OrderIndex,
+  orderKeyFor,
+  PlacementError,
+} from "../../shared/order";
 import {
   isPageMap,
   type PageMapEntry,
@@ -215,6 +221,12 @@ export class Batch {
   private options: Map<string, Set<string>> | null = null;
   /** Custom field definitions by field table (`cues`, `custom:<id>`); reset on writes. */
   private fieldDefs: Map<string, CustomFieldDef[]> | null = null;
+  /**
+   * Per custom link field (definition id): linked record id → rows that (may) hold it, so
+   * deleting many records doesn't search every row for each. Built on first use; writes
+   * add to it, and values that have gone are noticed when the row is read.
+   */
+  private readonly linkRows = new Map<string, Map<string, Set<string>>>();
   private opIndex = 0;
   private readonly now: number;
 
@@ -323,7 +335,7 @@ export class Batch {
 
   private apply(op: AnyOp): void {
     if (op.op !== "meta" && (op.table === "custom_fields" || op.table === "custom_tables")) {
-      this.fieldDefs = null;
+      this.resetFieldDefs();
     }
     switch (op.op) {
       case "meta":
@@ -667,26 +679,32 @@ export class Batch {
 
   // ---- order ----
 
-  private orderKey(table: TableName, placement: Placement, excludeId?: string): string {
-    const { after, before } = placement;
+  /** An ordered table's `OrderIndex`, each lookup answered from an SQL index. */
+  private orderIndex(table: TableName, excludeId = ""): OrderIndex {
     const t = q(table);
-    try {
-      if (after === undefined && before === undefined) {
-        // Append: only the last key matters (fast path used by import).
-        const last = this.sql
-          .exec<{ order_key: string }>(
-            `SELECT order_key FROM ${t} WHERE id != ? ORDER BY order_key DESC, id DESC LIMIT 1`,
-            excludeId ?? "",
-          )
-          .toArray()[0];
-        return orderKeyFor(last ? [{ id: "last", order_key: last.order_key }] : [], {});
-      }
-      const rows = this.sql
+    const one = (where: string, order: string, ...args: SqlStorageValue[]) =>
+      this.sql
         .exec<{ id: string; order_key: string }>(
-          `SELECT id, order_key FROM ${t} ORDER BY order_key, id`,
+          `SELECT id, order_key FROM ${t} WHERE ${where} AND id != ? ${order} LIMIT 1`,
+          ...args,
+          excludeId,
         )
-        .toArray();
-      return orderKeyFor(rows, placement, excludeId);
+        .toArray()[0];
+    const up = "ORDER BY order_key";
+    const down = "ORDER BY order_key DESC";
+    return {
+      key: (id) => one("id = ?", "", id)?.order_key,
+      first: () => one("1", up)?.order_key ?? null,
+      last: () => one("1", down)?.order_key ?? null,
+      next: (key) => one("order_key > ?", up, key)?.order_key ?? null,
+      prev: (key) => one("order_key < ?", down, key)?.order_key ?? null,
+      lastInScene: (sceneId) => one("scene_id IS ?", `${down}, id DESC`, sceneId)?.id,
+    };
+  }
+
+  private orderKey(table: TableName, placement: Placement, excludeId?: string): string {
+    try {
+      return orderKeyFor(this.orderIndex(table, excludeId), placement);
     } catch (e) {
       if (e instanceof PlacementError) this.fail(e.message);
       throw e;
@@ -789,6 +807,7 @@ export class Batch {
     );
     this.log(table, id, "*", undefined, row);
     this.checkFreeFormRow(table, row);
+    this.noteCustomWrite(table, row);
     const { id: _id, ...rest } = row;
     this.resolved.push({
       op: "create",
@@ -806,7 +825,7 @@ export class Batch {
     if (table === "custom_fields") {
       // A field defined over a key rows already use (free-form values): values that don't
       // fit the field are cleared.
-      this.fieldDefs = null;
+      this.resetFieldDefs();
       this.afterCustomFieldUpdate(null, this.mustGet("custom_fields", id));
     }
   }
@@ -896,6 +915,9 @@ export class Batch {
    * merged row of an update).
    */
   private prepareAnchor(row: WireRow, creating: boolean): void {
+    for (const k of ["cue_id", "script_version_id"]) {
+      if (typeof row[k] !== "string") this.fail(`cue_anchors.${k} is required`);
+    }
     const version = this.mustGet("script_versions", row.script_version_id as string);
     if (creating) {
       const dup = this.sql
@@ -968,7 +990,8 @@ export class Batch {
       .toArray()[0];
     if (!found) return null;
     const stored = parseJson<Record<string, unknown>>(found.row, {});
-    // Only attachments can come back (a script version's text is purged, never restored).
+    // Only attachments can come back: not a script version's text (never restored), nor a
+    // file the purge has claimed (ShowDO.purgeDeletedFiles).
     if (typeof stored.record_id !== "string") return null;
     const out: FieldValues = {};
     for (const k of Object.keys(FIELDS.attachments)) if (k in stored) out[k] = stored[k];
@@ -1056,17 +1079,8 @@ export class Batch {
     placement: Placement,
     sceneId: string | null | undefined,
   ): Placement {
-    const { after, before } = placement;
-    if ((after === undefined || after === null) && (before === undefined || before === null)) {
-      return placement; // start or end: nothing to look up
-    }
-    const hasScene = "scene_id" in FIELDS[table];
-    const rows = this.sql
-      .exec<{ id: string; order_key: string; scene_id: string | null }>(
-        `SELECT id, order_key, ${hasScene ? "scene_id" : "NULL AS scene_id"} FROM ${q(table)} ORDER BY order_key, id`,
-      )
-      .toArray();
-    return effectivePlacement(rows, placement, hasScene ? (sceneId ?? null) : undefined);
+    const scene = "scene_id" in FIELDS[table] ? (sceneId ?? null) : undefined;
+    return effectivePlacement(this.orderIndex(table), placement, scene);
   }
 
   private checkRowSize(table: TableName, row: WireRow): void {
@@ -1120,6 +1134,7 @@ export class Batch {
       ...cols.map((c) => encodeValue(c === "custom" ? undefined : fieldSpec(table, c), changed[c])),
       id,
     );
+    if ("custom" in changed) this.noteCustomWrite(table, { ...old, ...changed });
     this.resolved.push({ op: kind, table, id, fields: changed });
   }
 
@@ -1186,7 +1201,7 @@ export class Batch {
     if (successor === null) this.fail("The only version of a content item stays current");
     this.write(table, id, before, changes);
     if (table === "custom_fields") {
-      this.fieldDefs = null;
+      this.resetFieldDefs();
       this.afterCustomFieldUpdate(before, this.mustGet("custom_fields", id));
     }
     if ("custom" in changes) this.checkFreeForm(table, id);
@@ -1347,13 +1362,19 @@ export class Batch {
     this.log(table, id, "*", decodeRow(table, before), undefined);
     this.resolved.push({ op: "delete", table, id });
     if (table === "custom_fields") {
-      this.fieldDefs = null;
+      this.resetFieldDefs();
       this.resanitizeViews(String(before.table));
       this.resanitizeLookupViews(String(before.table));
     }
   }
 
   // ---- custom fields and custom tables (R9; src/shared/custom-fields.ts) ----
+
+  /** Definitions changed: read them again when next needed. */
+  private resetFieldDefs(): void {
+    this.fieldDefs = null;
+    this.linkRows.clear();
+  }
 
   /** Custom fields of a field table (`cues`, `custom:<id>`), by position. */
   private fieldsOf(fieldTable: string): CustomFieldDef[] {
@@ -1731,6 +1752,49 @@ export class Batch {
     }
   }
 
+  /** Rows whose custom link field `def` may hold `targetId` (`linkRows`), in table order. */
+  private rowsLinking(def: CustomFieldDef, targetId: string): { table: TableName; row: DbRow }[] {
+    let index = this.linkRows.get(def.id);
+    if (!index) {
+      index = new Map();
+      this.linkRows.set(def.id, index);
+      for (const { row } of this.rowsWithKey(def.table, def.key)) {
+        const custom = parseJson<Record<string, unknown>>(row.custom, {});
+        this.noteLinks(index, row.id as string, custom[def.key]);
+      }
+    }
+    const table = customTableId(def.table) ? "custom_rows" : (def.table as TableName);
+    const rows = [...(index.get(targetId) ?? [])]
+      .map((id) => this.getRow(table, id))
+      .filter((r) => r !== null);
+    // As `rowsWithKey` orders them.
+    const by = (r: DbRow) => ({
+      id: String(r.id),
+      order_key: table === "custom_rows" ? String(r.order_key) : "",
+    });
+    rows.sort((a, b) => compareOrder(by(a), by(b)));
+    return rows.map((row) => ({ table, row }));
+  }
+
+  private noteLinks(index: Map<string, Set<string>>, rowId: string, value: unknown): void {
+    if (!Array.isArray(value)) return;
+    for (const target of value) {
+      const rows = index.get(target);
+      if (rows) rows.add(rowId);
+      else index.set(target, new Set([rowId]));
+    }
+  }
+
+  /** A row's custom values were written: its links join `linkRows` where that's built. */
+  private noteCustomWrite(table: TableName, row: Record<string, unknown>): void {
+    if (this.linkRows.size === 0 || !isPlainObject(row.custom)) return;
+    const fieldTable = this.fieldTableOf(table, row);
+    for (const def of fieldTable ? this.fieldsOf(fieldTable) : []) {
+      const index = this.linkRows.get(def.id);
+      if (index) this.noteLinks(index, String(row.id), row.custom[def.key]);
+    }
+  }
+
   /** A deleted record leaves the custom link fields that point at it. */
   private removeLinkValues(table: TableName, id: string, before: DbRow): void {
     const target =
@@ -1744,7 +1808,7 @@ export class Batch {
     for (const defs of this.fieldDefs.values()) {
       for (const def of defs) {
         if (def.type !== "link" || def.options.target !== target) continue;
-        for (const { table: t, row } of this.rowsWithKey(def.table, def.key)) {
+        for (const { table: t, row } of this.rowsLinking(def, id)) {
           const custom = { ...parseJson<Record<string, unknown>>(row.custom, {}) };
           const list = custom[def.key];
           if (!Array.isArray(list) || !list.includes(id)) continue;

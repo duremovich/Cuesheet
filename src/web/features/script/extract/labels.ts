@@ -115,7 +115,10 @@ export function labelNumbers(label: string): number[] {
  * one found on the most pages, weighted by how often its values increase from page to page
  * (`preferShape` overrides it: a single page has no sequence, so the caller passes the
  * form of the labels it will sit among). On each page, a candidate of that form wins; among
- * several (or none), the one that fits between its neighbours' labels; else the first.
+ * several (or none), the one that fits between its neighbours' labels; else the first. A
+ * number that can't be the label gets none (-1): the pages right before and after are n and
+ * n + 2, and it doesn't lie between them ("3" alone at the foot of the page between 14 and
+ * 16 is dialogue).
  */
 export function chooseLabels(
   candidates: readonly (readonly string[])[],
@@ -155,9 +158,19 @@ export function chooseLabels(
     }
     return null;
   };
+  const plain = (i: number) => {
+    const label = provisional[i];
+    return label && /^\d{1,5}$/.test(label) ? Number(label) : null;
+  };
   return candidates.map((cs, i) => {
     if (cs.length === 0) return -1;
-    if (cs.length === 1) return 0;
+    const [before, after] = [plain(i - 1), plain(i + 1)];
+    const between = before !== null && after === before + 2;
+    if (cs.length === 1) {
+      const c = cs[0] as string;
+      const out = compareLabels(c, String(before)) <= 0 || compareLabels(c, String(after)) >= 0;
+      return between && out ? -1 : 0;
+    }
     const prev = near(i, -1);
     const next = near(i, 1);
     const fits = (c: string) =>
