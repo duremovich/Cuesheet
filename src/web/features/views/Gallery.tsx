@@ -20,12 +20,14 @@ import {
 } from "react";
 import type { AttachmentRow } from "../../../shared/tables";
 import { optionColor } from "../../components/grid/Chip";
+import { sortRows } from "../../components/grid/ordering";
 import type {
   ColorRule,
   Column,
   DataGridHandle,
   Group,
   ScrollRestore,
+  SortSpec,
 } from "../../components/grid/types";
 import { formatValue } from "../../components/grid/values";
 import {
@@ -54,6 +56,10 @@ export interface GalleryProps<V> {
   "aria-label": string;
   rows?: V[];
   groups?: Group<V>[];
+  /** The view's live sort: applied within each group, as the grid does. */
+  sort?: readonly SortSpec[] | undefined;
+  /** Columns the sort keys resolve against (default `columns`; may include hidden ones). */
+  sortColumns?: readonly Column<V>[];
   rowId: (v: V) => string;
   /** The view's visible columns in order: the first FIELDS_SHOWN (minus the title) show. */
   columns: Column<V>[];
@@ -95,10 +101,17 @@ export function Gallery<V>(p: GalleryProps<V>) {
     [p.columns, p.titleKey],
   );
   const rowH = cardRowHeight(cw, fields.length);
-  const items = useMemo(
-    () => galleryItems(p.groups ? { groups: p.groups } : { rows: p.rows ?? [] }, cols, rowId),
-    [p.groups, p.rows, cols, rowId],
-  );
+  const { sort, sortColumns = p.columns } = p;
+  const items = useMemo(() => {
+    const sorted = (rows: V[]) => (sort?.length ? sortRows(rows, sort, sortColumns) : rows);
+    return galleryItems(
+      p.groups
+        ? { groups: p.groups.map((g) => ({ ...g, rows: sorted(g.rows) })) }
+        : { rows: sorted(p.rows ?? []) },
+      cols,
+      rowId,
+    );
+  }, [p.groups, p.rows, sort, sortColumns, cols, rowId]);
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const byId = useMemo(() => {
