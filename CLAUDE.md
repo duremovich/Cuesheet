@@ -259,7 +259,7 @@ Before finishing any task: `pnpm check && pnpm e2e`.
   in the team"; a role change applies only to the row as it was checked (role and
   `invited_by` pinned in the WHERE), 409 when it changed meanwhile; a removal pins the
   same. Removing
-  someone ends their open invites into the show; someone who still has team access is
+  someone ends their open invites into the show, and those sent to them; someone who still has team access is
   notified of their team role instead of disconnected (`refreshAccess`). `POST
   .../transfer {userId}` or `{email}` (owner, direct members only:
   that member becomes the owner, you an editor, so an agent account that created a show can
@@ -1600,7 +1600,8 @@ position is kept outside React.
   `canGrant` on their show role: never under an owner-only policy, since the reissue
   hands them the link); and the inviter only while `inviterMayGrant` holds (403 if you can see the target, else 404). A reissue keeps the
   inviter while they could still make it, else the reissuing manager becomes the inviter.
-  Leaving or being removed ends that person's open invites into the show/team, and (for a
+  Leaving or being removed ends that person's open invites into the show/team (a removal also
+  the ones sent to them, or they could rejoin; `endInvites(…, {removed})`), and (for a
   team) into the team's shows they can no longer open; a show moved out of (or between)
   teams ends the invites of whoever lost access (`endInvitesWithoutAccess`); transferring
   a show revokes the old owner's. (`endInvitesWithoutAccess` is one UPDATE … NOT EXISTS,

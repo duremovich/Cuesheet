@@ -125,6 +125,35 @@ describe("accepting an invite with an existing account", () => {
     expect((await member(show.id, owner.cookie, owner.email))?.role).toBe("owner");
   });
 
+  it("someone removed can't rejoin with an open invite sent to them", async () => {
+    const admin = await loginAdmin();
+    const owner = await newUser(admin, "Gone Owner");
+    const me = await newUser(admin, "Gone Me");
+    const other = await newUser(admin, "Gone Other");
+    const show = await createShow(owner.cookie, "Gone");
+    const { team } = await json<{ team: TeamDTO }>(
+      post("/api/teams", { name: "Gone" }, owner.cookie),
+      201,
+    );
+    for (const [path, target] of [
+      [`/api/shows/${show.id}/members`, { showId: show.id, role: "viewer" }],
+      [`/api/teams/${team.id}/members`, { teamId: team.id, teamRole: "viewer" }],
+    ] as const) {
+      expect((await post(path, { email: me.email, role: "viewer" }, owner.cookie)).status).toBe(
+        201,
+      );
+      const mine = await invite(owner.cookie, { ...target, email: me.email });
+      const theirs = await invite(owner.cookie, { ...target, email: other.email });
+      const removed = await api(`${path}/${me.id}`, { method: "DELETE", cookie: owner.cookie });
+      expect(removed.status).toBe(200);
+      expect((await accept(mine, me.cookie)).status).toBe(404);
+      // Other people's stay; a new one lets them back in.
+      expect((await info(theirs)).status).toBe(200);
+      const again = await invite(owner.cookie, { ...target, email: me.email });
+      expect((await accept(again, me.cookie)).status).toBe(200);
+    }
+  });
+
   it("team invites too; a plain sign-up invite gives an account nothing, so stays", async () => {
     const admin = await loginAdmin();
     const owner = await newUser(admin, "Team Owner");

@@ -14,11 +14,11 @@
 // the token's hash, so a new token is a new row). An invite never outlives its inviter's
 // rights: reissuing it (as its inviter) and accepting it re-check that the inviter could
 // still make it (`inviterMayGrant`). Leaving or being removed from a show or team ends the
-// invites you made into it (and into the team's shows you can no longer open); a show
+// invites you made into it (removed: also those sent to you; and into the team's shows you can no longer open); a show
 // leaving a team ends those of whoever lost access; a show transfer ends the old owner's.
 // Non-admins may create 30 invites an hour, 100 a day (`inviteLimits`). Bad tokens are
 // rate-limited per IP (auth/rate-limit.ts).
-import { and, desc, eq, exists, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, inArray, isNull, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import type { Context } from "hono";
 import { Hono } from "hono";
@@ -162,19 +162,26 @@ export async function emailInvite<E extends AppEnv>(
   );
 }
 
-/** End (revoke) the open invites `invitedBy` made into a show or a team. */
+/**
+ * End (revoke) the open invites `userId` made into a show or a team. `removed`: someone took
+ * them out of it, so the ones sent to them end too (they could rejoin with one).
+ */
 export async function endInvites(
   db: D1Db,
   target: { showId: string } | { teamId: string },
-  invitedBy: string,
+  userId: string,
+  opts: { removed?: boolean } = {},
 ): Promise<void> {
+  const made = eq(inv.invitedBy, userId);
+  const { users } = schema;
+  const theirs = db.select({ email: users.email }).from(users).where(eq(users.id, userId));
   await db
     .update(inv)
     .set({ revokedAt: Date.now() })
     .where(
       and(
         "showId" in target ? eq(inv.showId, target.showId) : eq(inv.teamId, target.teamId),
-        eq(inv.invitedBy, invitedBy),
+        opts.removed ? or(made, inArray(inv.email, theirs)) : made,
         eq(inv.kind, "signup"),
         isNull(inv.acceptedAt),
         isNull(inv.revokedAt),
