@@ -472,6 +472,14 @@ describe("anchor ops", () => {
     expect(await bad({ block: null, state: "matched" })).toMatchObject({ status: 400 });
     expect(await bad({ block: 1, state: "wobbly" })).toMatchObject({ status: 400 });
     expect(await bad({ block: 1, confidence: 2 })).toMatchObject({ status: 400 });
+    for (const k of ["cue_id", "script_version_id"]) {
+      for (const v of [undefined, null, ""]) {
+        expect(await bad({ block: 1, [k]: v })).toEqual({
+          status: 400,
+          error: `cue_anchors.${k} is required`,
+        });
+      }
+    }
 
     const id = newId();
     const res = await mutate(showId, admin, [

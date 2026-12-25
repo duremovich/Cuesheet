@@ -300,4 +300,73 @@ describe("clone / templates", () => {
     expect(byCam2?.config).toMatchObject({ filters: [], group: { key: "custom.cam" } });
     expect(snap2.tables.surfaces).toHaveLength(2);
   });
+
+  it("views drop the ids of records that aren't copied, and only those", async () => {
+    const admin = await loginAdmin();
+    const source = await createShow(admin, "clone-filters");
+    const [scene, person, content, view] = [newId(), newId(), newId(), newId()];
+    const by = (key: string, op: string, value: unknown, labels?: Record<string, string>) => ({
+      key,
+      op,
+      value,
+      ...(labels ? { labels } : {}),
+    });
+    const ops: AnyOp[] = [
+      { op: "create", table: "scenes", id: scene, fields: { number: "101" } },
+      { op: "create", table: "persons", id: person, fields: { name: "Ann" } },
+      { op: "create", table: "content", id: content, fields: { name: "101-001-X" } },
+      {
+        op: "create",
+        table: "views",
+        id: view,
+        fields: {
+          table: "cues",
+          name: "Mine",
+          config: {
+            filters: [
+              by("assignees", "is", person, { [person]: "Ann" }),
+              by("content", "anyOf", [content]),
+              by("scene", "anyOf", [scene, person], { [scene]: "101", [person]: "Ann" }),
+              by("description", "contains", "rain"),
+            ],
+            filterMode: "and",
+            sorts: [],
+            sortMode: "none",
+            group: { key: null },
+            fields: [],
+            rowHeight: "normal",
+            frozenCount: 1,
+            colorRules: [
+              { when: [by("assignees", "is", person)], mode: "and", target: "row", color: "red" },
+              {
+                when: [by("assignees", "is", person), by("scene", "is", scene)],
+                mode: "or",
+                target: "row",
+                color: "blue",
+              },
+            ],
+          },
+        },
+      },
+    ];
+    const made = await post(`/api/shows/${source.id}/mutate`, { clientId: "c", ops }, admin);
+    expect(made.status, await made.clone().text()).toBe(200);
+    const res = await post(`/api/shows/${source.id}/clone`, { name: "Copy" }, admin);
+    expect(res.status).toBe(201);
+    const { show } = (await res.json()) as CloneShowResponse;
+    const snap = (await (
+      await api(`/api/shows/${show.id}/snapshot`, { cookie: admin })
+    ).json()) as SnapshotResponse;
+    const copied = snap.tables.scenes[0]?.id ?? "";
+    const config = snap.tables.views.find((v) => v.name === "Mine")?.config as
+      | { filters: unknown; colorRules: unknown }
+      | undefined;
+    expect(config?.filters).toEqual([
+      by("scene", "anyOf", [copied], { [copied]: "101" }),
+      by("description", "contains", "rain"),
+    ]);
+    expect(config?.colorRules).toEqual([
+      { when: [by("scene", "is", copied)], mode: "or", target: "row", color: "blue" },
+    ]);
+  });
 });

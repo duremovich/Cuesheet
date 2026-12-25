@@ -40,6 +40,7 @@ import {
 } from "../../shared/ws";
 import migrations from "../db/do/migrations/migrations.js";
 import * as schema from "../db/do/schema";
+import { logError } from "../security";
 import { filterOps, filterSnapshot } from "../share-filter";
 import {
   Batch,
@@ -107,6 +108,9 @@ export const PRESENCE_STALE_MS = Math.max(90_000, HEARTBEAT_MS * 3.6);
 export const STALE_SOCKET_CODE = 4008;
 /** Storage key: when the presence sweep the latest connection scheduled is due (epoch ms). */
 const PRESENCE_SWEEP_KEY = "presence:sweepAt";
+
+/** How long after a failed purge of deleted files the alarm tries again. */
+export const PURGE_RETRY_MS = 10 * 60 * 1000;
 
 /**
  * Broadcasts bigger than this (256 KiB of UTF-8) send `{type:"version"}` instead of the
@@ -324,39 +328,57 @@ export class ShowDO extends DurableObject<Env> {
     return next;
   }
 
-  /** The alarm's work, at `now` (tests pass a time). Returns how many files went. */
+  /**
+   * The alarm's work, at `now` (tests pass a time). Returns how many files went (0 when R2
+   * or D1 failed: the entries stay on the list and the alarm tries again).
+   */
   async purgeDeletedFiles(now: number): Promise<number> {
     const meta = await this.getMeta();
     const { due, next } = dueR2Deletes(this.ctx.storage.sql, now);
+    let failed = false;
     if (meta && due.length > 0) {
-      // Off the list first (synchronously): from here on a restore can't pick these up,
-      // so no row can come back pointing at a file that's about to go.
+      // Claimed first (synchronously): without its stored row an entry can't be restored
+      // (`pendingFile`), so no row can come back pointing at a file that's about to go, or
+      // may already be gone after a failed try. It leaves the list only once the file and
+      // its bytes are accounted for.
       for (const d of due) {
         this.ctx.storage.sql.exec(
-          "DELETE FROM pending_r2_deletes WHERE attachment_id = ?",
+          "UPDATE pending_r2_deletes SET row = '{\"purging\":true}' WHERE attachment_id = ?",
           d.attachment_id,
         );
       }
-      const keys = due.flatMap((d) => [d.r2_key, thumbnailKey(meta.showId, d.attachment_id)]);
-      await this.env.FILES.delete(keys);
-      const bytes = due.reduce((n, d) => n + d.size, 0);
-      if (bytes > 0) {
-        await this.env.DB.prepare(
-          "UPDATE shows SET storage_bytes = max(0, storage_bytes - ?1) WHERE id = ?2",
-        )
-          .bind(bytes, meta.showId)
-          .run();
+      try {
+        const keys = due.flatMap((d) => [d.r2_key, thumbnailKey(meta.showId, d.attachment_id)]);
+        await this.env.FILES.delete(keys);
+        const bytes = due.reduce((n, d) => n + d.size, 0);
+        if (bytes > 0) {
+          await this.env.DB.prepare(
+            "UPDATE shows SET storage_bytes = max(0, storage_bytes - ?1) WHERE id = ?2",
+          )
+            .bind(bytes, meta.showId)
+            .run();
+        }
+        for (const d of due) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM pending_r2_deletes WHERE attachment_id = ?",
+            d.attachment_id,
+          );
+        }
+      } catch (e) {
+        failed = true;
+        logError("purge of deleted files failed; trying again later", e);
       }
     }
-    // More than one batch due (500 at a time) → again soon; else when the next one is due,
-    // or when the next share link's sockets expire, whichever comes first (one alarm).
-    const purge = due.length >= 500 ? now + 1000 : next;
+    // Failed → again in a while; more than one batch due (500 at a time) → again soon; else
+    // when the next one is due, or when the next share link's sockets expire, whichever
+    // comes first (one alarm).
+    const purge = failed ? now + PURGE_RETRY_MS : due.length >= 500 ? now + 1000 : next;
     // ... or when a presence sweep is due (still one alarm).
     const share = this.nextShareExpiry();
     const sweep = (await this.ctx.storage.get<number>(PRESENCE_SWEEP_KEY)) ?? null;
     const times = [purge, share, sweep].filter((t): t is number => t !== null);
     if (times.length > 0) await this.ctx.storage.setAlarm(Math.min(...times));
-    return due.length;
+    return failed ? 0 : due.length;
   }
 
   // ---- attachments (the Worker streams the bytes; see routes/attachments.ts) ----

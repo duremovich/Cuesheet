@@ -896,6 +896,9 @@ export class Batch {
    * merged row of an update).
    */
   private prepareAnchor(row: WireRow, creating: boolean): void {
+    for (const k of ["cue_id", "script_version_id"]) {
+      if (typeof row[k] !== "string") this.fail(`cue_anchors.${k} is required`);
+    }
     const version = this.mustGet("script_versions", row.script_version_id as string);
     if (creating) {
       const dup = this.sql
@@ -968,7 +971,8 @@ export class Batch {
       .toArray()[0];
     if (!found) return null;
     const stored = parseJson<Record<string, unknown>>(found.row, {});
-    // Only attachments can come back (a script version's text is purged, never restored).
+    // Only attachments can come back: not a script version's text (never restored), nor a
+    // file the purge has claimed (ShowDO.purgeDeletedFiles).
     if (typeof stored.record_id !== "string") return null;
     const out: FieldValues = {};
     for (const k of Object.keys(FIELDS.attachments)) if (k in stored) out[k] = stored[k];
