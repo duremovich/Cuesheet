@@ -195,7 +195,21 @@ describe("ResolveScreen", () => {
     await wait(0);
     expect(onApply).toHaveBeenCalledWith(
       [],
-      [{ op: "update", id: "n1", fields: { state: "missing", block: null, confidence: 0 } }],
+      [
+        {
+          op: "update",
+          id: "n1",
+          // The old line's text comes back: the next version doesn't look for the guess.
+          fields: {
+            state: "missing",
+            block: null,
+            confidence: 0,
+            quote: "Sweet Sue",
+            prefix: "",
+            suffix: "",
+          },
+        },
+      ],
     );
     expect(heading(container)).toContain("Q 14.25");
     click(btn(container, "Cut"));
@@ -221,6 +235,27 @@ describe("ResolveScreen", () => {
     click(btn(container, "Cut"));
     expect(onApply).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalled();
+  });
+
+  it("selecting another cue while a write is in flight marks only the one acted on", async () => {
+    const { container, onApply } = setup();
+    let land = () => {};
+    onApply.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          land = () => resolve(undefined);
+        }),
+    );
+    await wait(0);
+    click(btn(container, "Accept"));
+    const items = () => [
+      ...container.querySelectorAll<HTMLElement>('[data-testid="resolve-item"]'),
+    ];
+    click(items()[2] as HTMLElement);
+    land();
+    await wait(0);
+    expect(items().map((i) => i.dataset.status)).toEqual(["accepted", "pending", "pending"]);
+    expect(heading(container)).toContain("Q 14.30");
   });
 
   it("a failed write keeps the item pending", async () => {

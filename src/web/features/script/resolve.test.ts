@@ -114,27 +114,36 @@ describe("resolveReducer", () => {
     let s = initResolve([item("a", "changed"), item("b"), item("c")]);
     s = resolveReducer(s, { type: "candidate", index: 1 });
     expect(s.candidate).toBe(1);
-    s = resolveReducer(s, { type: "done", status: "accepted" });
+    s = resolveReducer(s, { type: "done", cueId: "a", status: "accepted" });
     expect(s).toMatchObject({ index: 1, candidate: 0, placing: false });
     s = resolveReducer(s, { type: "select", index: 2 });
-    s = resolveReducer(s, { type: "done", status: "skipped" });
+    s = resolveReducer(s, { type: "done", cueId: "c", status: "skipped" });
     expect(s.index).toBe(1); // wrapped back to b
     s = resolveReducer(s, { type: "place" });
     expect(s.placing).toBe(true);
     s = resolveReducer(s, { type: "cancelPlace" });
     expect(s.placing).toBe(false);
     s = resolveReducer(s, { type: "place" });
-    s = resolveReducer(s, { type: "done", status: "placed" });
+    s = resolveReducer(s, { type: "done", cueId: "b", status: "placed" });
     expect(allDone(s)).toBe(true);
     expect(s.items.map((i) => i.status)).toEqual(["accepted", "placed", "skipped"]);
     expect(nextPending(s.items, 0)).toBe(-1);
+  });
+
+  it("done marks the cue acted on, and keeps you on another one picked meanwhile", () => {
+    let s = initResolve([item("a", "changed"), item("b"), item("c", "changed")]);
+    s = resolveReducer(s, { type: "select", index: 2 });
+    s = resolveReducer(s, { type: "candidate", index: 1 });
+    s = resolveReducer(s, { type: "done", cueId: "a", status: "accepted" });
+    expect(s.items.map((i) => i.status)).toEqual(["accepted", "pending", "pending"]);
+    expect(s).toMatchObject({ index: 2, candidate: 1 });
   });
 
   it("ignores bad indexes, doesn't place a finished item, and appends newly flagged cues", () => {
     let s = initResolve([item("a")]);
     expect(resolveReducer(s, { type: "select", index: 5 })).toBe(s);
     expect(resolveReducer(s, { type: "candidate", index: 0 })).toBe(s);
-    s = resolveReducer(s, { type: "done", status: "cut" });
+    s = resolveReducer(s, { type: "done", cueId: "a", status: "cut" });
     expect(resolveReducer(s, { type: "place" })).toBe(s);
     const synced = resolveReducer(s, { type: "sync", items: [item("b")] });
     expect(synced.items.map((i) => [i.cueId, i.status])).toEqual([
@@ -147,7 +156,7 @@ describe("resolveReducer", () => {
 
   it("marks pending items resolved elsewhere and moves off the current one", () => {
     let s = initResolve([item("a"), item("b"), item("c")]);
-    s = resolveReducer(s, { type: "done", status: "cut" }); // a: cut, index → b
+    s = resolveReducer(s, { type: "done", cueId: "a", status: "cut" }); // a: cut, index → b
     const e = resolveReducer(s, {
       type: "elsewhere",
       by: new Map([

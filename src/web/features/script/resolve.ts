@@ -127,7 +127,8 @@ export type ResolveAction =
   | { type: "candidate"; index: number }
   | { type: "place" }
   | { type: "cancelPlace" }
-  | { type: "done"; status: Exclude<ItemStatus, "pending" | "elsewhere"> }
+  /** `cueId`: the item acted on (you may have selected another while it saved). */
+  | { type: "done"; cueId: string; status: Exclude<ItemStatus, "pending" | "elsewhere"> }
   /** Pending items resolved by someone else meanwhile: cue id → user id ("" unknown). */
   | { type: "elsewhere"; by: ReadonlyMap<string, string> }
   | { type: "sync"; items: ResolveItem[] };
@@ -174,7 +175,8 @@ export function resolveReducer(s: ResolveState, a: ResolveAction): ResolveState 
       return { items, index: next >= 0 ? next : s.index, candidate: 0, placing: false };
     }
     case "done": {
-      const items = s.items.map((it, i) => (i === s.index ? { ...it, status: a.status } : it));
+      const items = s.items.map((it) => (it.cueId === a.cueId ? { ...it, status: a.status } : it));
+      if (s.items[s.index]?.cueId !== a.cueId) return { ...s, items };
       const next = nextPending(items, s.index);
       return { items, index: next >= 0 ? next : s.index, candidate: 0, placing: false };
     }
