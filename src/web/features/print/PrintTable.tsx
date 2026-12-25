@@ -6,9 +6,10 @@
 //
 // On a share link's live view (features/share) each row gets an expand button that opens
 // its fields read-only (the share page's only panel).
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
-import type { ColorRule, Column, Group } from "../../components/grid/types";
+import { sortRows } from "../../components/grid/ordering";
+import type { ColorRule, Column, Group, SortSpec } from "../../components/grid/types";
 import { formatValue } from "../../components/grid/values";
 import { useShowStore } from "../../lib/show-store";
 import { useShareMode } from "../share/context";
@@ -81,6 +82,8 @@ export function PrintTable<R>({
   columns,
   rows,
   groups,
+  sort,
+  sortColumns = columns,
   colorRules,
   rowId,
   sectionLabel,
@@ -92,6 +95,10 @@ export function PrintTable<R>({
   columns: Column<R>[];
   rows?: R[] | undefined;
   groups?: Group<R>[] | undefined;
+  /** The view's live sort: applied within each group, as the grid does. */
+  sort?: readonly SortSpec[] | undefined;
+  /** Columns the sort keys resolve against (default `columns`; may include hidden ones). */
+  sortColumns?: readonly Column<R>[];
   colorRules: ColorRule<R>[];
   rowId: (r: R) => string;
   /** The saved view shown (its name goes in the header). */
@@ -109,13 +116,29 @@ export function PrintTable<R>({
   // Phones: no fixed column widths, so the table wraps to the screen instead of scrolling.
   const narrow = useMediaQuery("screen and (max-width: 600px)");
   const expandable = share?.kind === "view";
-  const [openRow, setOpenRow] = useState<{ row: R; opener: HTMLElement } | null>(null);
+  const [openRow, setOpenRow] = useState<{ id: string; opener: HTMLElement } | null>(null);
   const viewName = useShowStore((s) => (viewId ? s.tables.views.get(viewId)?.name : undefined));
   const info = tabInfo(tab);
   const back = `/shows/${encodeURIComponent(ws.showId)}/${tab}${viewId ? `?view=${encodeURIComponent(viewId)}` : ""}`;
   const shown = columns.filter((c) => c.type !== "attachment" || c.format);
-  const all: Group<R>[] = groups ?? [{ id: "all", title: "", rows: rows ?? [] }];
-  const count = all.reduce((n, g) => n + g.rows.length, 0);
+  const all = useMemo<Group<R>[]>(() => {
+    const list = groups ?? [{ id: "all", title: "", rows: rows ?? [] }];
+    return sort?.length
+      ? list.map((g) => ({ ...g, rows: sortRows(g.rows, sort, sortColumns) }))
+      : list;
+  }, [groups, rows, sort, sortColumns]);
+  // Dividers aren't rows (the grid doesn't count them either).
+  const countOf = (g: Group<R>) =>
+    sectionLabel ? g.rows.filter((r) => sectionLabel(r) === null).length : g.rows.length;
+  const count = all.reduce((n, g) => n + countOf(g), 0);
+  // The open row as it is now: its details follow edits, and close when it leaves the view.
+  const opened = openRow
+    ? all.flatMap((g) => g.rows).find((r) => rowId(r) === openRow.id)
+    : undefined;
+  const openGone = !!openRow && !opened;
+  useEffect(() => {
+    if (openGone) setOpenRow(null);
+  }, [openGone]);
 
   const span = shown.length + (expandable ? 1 : 0);
   const head = (g: Group<R>): ReactNode => (
@@ -125,7 +148,7 @@ export function PrintTable<R>({
           <th colSpan={span}>
             {g.title}
             {g.subtitle ? <span className={styles.groupSub}> · {g.subtitle}</span> : null}
-            <span className={styles.groupSub}> ({g.rows.length})</span>
+            <span className={styles.groupSub}> ({countOf(g)})</span>
           </th>
         </tr>
       )}
@@ -209,7 +232,7 @@ export function PrintTable<R>({
                           aria-label="Open row details"
                           title="Open row details"
                           data-testid="share-open-row"
-                          onClick={(e) => setOpenRow({ row: r, opener: e.currentTarget })}
+                          onClick={(e) => setOpenRow({ id: rowId(r), opener: e.currentTarget })}
                         >
                           ↗
                         </button>
@@ -233,10 +256,10 @@ export function PrintTable<R>({
             </tbody>
           </table>
         ))}
-      {openRow && (
+      {openRow && opened && (
         <RowDetails
           columns={shown}
-          row={openRow.row}
+          row={opened}
           onClose={() => {
             openRow.opener.focus();
             setOpenRow(null);

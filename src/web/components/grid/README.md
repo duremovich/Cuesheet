@@ -143,7 +143,7 @@ Link values carry labels so the grid can render and undo without lookups. The co
 | Shift+↑ / ↓ with a row selection | Extend the row selection from its anchor (no selection: a cell range, below) | |
 | ← / → | Move (on an empty cell with a ghost, → accepts it) | Move the caret (→ on an empty editor with a ghost fills it in) |
 | Shift+arrows | Extend a cell range | |
-| Enter | Start editing (checkbox: toggle; a kept draft comes back) | Commit, move down (a draft that can't be stored is refused: the editor stays, outlined red, why in the status line) |
+| Enter | Start editing (checkbox: toggle, which typing never does; a kept draft comes back) | Commit, move down (a draft that can't be stored is refused: the editor stays, outlined red, why in the status line) |
 | Tab / Shift+Tab | Move right / left (wraps rows; leaves the grid at the ends). Tab accepts a ghost | Commit, move right / left (Tab on an empty editor commits the ghost) |
 | Escape | On a cell keeping a draft that can't be stored: drop it (back to the stored value). Else clear range + selection; end the row hold (the row settles, grid scrolls to it). If there was nothing to cancel: `onEscape` | Cancel (a kept draft of this cell goes too) |
 | F2, double-click | Start editing | |
