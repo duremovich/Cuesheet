@@ -299,7 +299,10 @@ export function RecordPicker(props: RecordPickerProps) {
             "data-highlighted": isHi || undefined,
             className: styles.option,
             onPointerDown: (e: React.PointerEvent) => e.preventDefault(),
-            onPointerEnter: () => {
+            // Not onPointerEnter: that fires when the list opens or scrolls under a still mouse
+            // (some browsers send a move then too, with no movement).
+            onPointerMove: (e: React.PointerEvent) => {
+              if (e.movementX === 0 && e.movementY === 0) return;
               setHighlight(i);
               setUserMoved(true);
             },
