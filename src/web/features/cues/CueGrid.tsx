@@ -5,7 +5,13 @@ import { useNavigate, useSearchParams } from "react-router";
 import { newId } from "../../../shared/ids";
 import type { Op } from "../../../shared/ops";
 import { DataGrid } from "../../components/grid";
-import type { CellDecoration, Column, InsertPosition, MenuItem } from "../../components/grid/types";
+import type {
+  CellDecoration,
+  CellEdit,
+  Column,
+  InsertPosition,
+  MenuItem,
+} from "../../components/grid/types";
 import { sceneIdForGroup, UNASSIGNED, ViewCache } from "../../lib/show-selectors";
 import type { ShowState } from "../../lib/show-store";
 import { useShowStore, useShowStoreInstance } from "../../lib/show-store";
@@ -39,6 +45,7 @@ import {
   openNotesByCue,
   openNotesByScene,
 } from "./cueViews";
+import { CueOrder, type CuePlace, cueEditsOps } from "./sceneMoves";
 
 const SORT_PRESETS: SortPreset[] = [
   { label: "Sort by cue number (live)", sorts: [{ key: "number", dir: "asc" }] },
@@ -223,31 +230,37 @@ export function CueGrid() {
     [store, report],
   );
 
-  const onEdit = useCallback(
-    (id: string, key: string, value: unknown) => {
-      const view = viewsRef.current.get(id);
-      if (!view) return;
-      const ops = editOps(view, key, value);
-      if (key === "scene") {
-        // A new scene also puts the cue at the end of that scene's group (one batch), so it
-        // lands somewhere predictable when focus leaves it.
-        const sceneId = (value as { id: string } | null)?.id ?? null;
-        if (sceneId !== (view.cue.scene_id ?? null)) {
-          const groups = groupOrder(groupsRef.current);
-          const groupId = sceneId ?? UNASSIGNED;
-          // A scene the groups don't know yet was just created (last in scene order): the
-          // end of the show is the end of its group.
-          const placement = groups.some((g) => g.id === groupId)
-            ? placementFor({ groupId }, groups, id)
-            : {};
-          ops.push({ op: "move", table: "cues", id, ...placement });
-        }
-      }
-      // Rejections reach the grid's onError (toast below).
-      return store.mutate(ops);
-    },
-    [store, editOps],
+  /** The cues in show order with their groups, as they are now. */
+  const cueOrder = useCallback(
+    () => new CueOrder([...viewsRef.current.keys()], groupOrder(groupsRef.current)),
+    [],
   );
+  /** Where cues were before their scene was changed here, so undo can put them back. */
+  const places = useRef(new Map<string, CuePlace[]>());
+  const editsToOps = useCallback(
+    (edits: CellEdit[], undo = false) =>
+      cueEditsOps(edits, {
+        view: (id) => viewsRef.current.get(id),
+        editOps,
+        order: cueOrder,
+        places: places.current,
+        undo,
+      }),
+    [editOps, cueOrder],
+  );
+  // Rejections reach the grid's onError (toast below).
+  const onEdit = useCallback(
+    (rowId: string, key: string, value: unknown) =>
+      store.mutate(editsToOps([{ rowId, key, value }])),
+    [store, editsToOps],
+  );
+  // A paste, a cleared range, an undo: one batch.
+  const onEdits = useCallback(
+    (edits: CellEdit[], { replay }: { replay?: "undo" | "redo" }) =>
+      mutateInBatches((b) => store.mutate(b), editsToOps(edits, replay === "undo")),
+    [store, editsToOps],
+  );
+  const findRow = useCallback((id: string) => viewsRef.current.get(id), []);
 
   // --- Bulk edit (S8): "Set field for selection…" / "Move to scene…" ---
   const [bulk, setBulk] = useState<BulkEditRequest | null>(null);
@@ -260,27 +273,15 @@ export function CueGrid() {
       value,
       editOps,
     });
+    const moved: CuePlace[] = [];
     if (column.key === "scene") {
       // Like editing the Scene cell: the cues go to the end of that scene, in their order.
-      const sceneId = (value as { id: string } | null)?.id ?? null;
-      const groupId = sceneId ?? UNASSIGNED;
-      const groups = groupOrder(groupsRef.current);
-      let prev: string | null = null;
+      const groupId = (value as { id: string } | null)?.id ?? UNASSIGNED;
+      const order = cueOrder();
       for (const v of rows) {
-        const placement: { after?: string | null; before?: string | null } =
-          prev !== null
-            ? { after: prev }
-            : groups.some((g) => g.id === groupId)
-              ? placementFor(
-                  { groupId },
-                  groups.map((g) => ({
-                    ...g,
-                    rowIds: g.rowIds.filter((r) => !rowIds.includes(r)),
-                  })),
-                )
-              : {};
-        ops.push({ op: "move", table: "cues", id: v.id, ...placement });
-        prev = v.id;
+        const { op, place } = order.toScene(v.id, groupId);
+        ops.push(op);
+        moved.push(place);
       }
     }
     if (ops.length === 0) return;
@@ -292,11 +293,17 @@ export function CueGrid() {
         ws.toast(`Set ${column.title} on ${n} ${n === 1 ? "cue" : "cues"}`, "info", {
           action: {
             label: "Undo",
-            run: () =>
+            run: () => {
+              const order = cueOrder();
+              const back = moved
+                .filter((p) => viewsRef.current.has(p.id))
+                .reverse()
+                .map((p) => order.putBack(p));
               void send(
-                undo((id) => viewsRef.current.get(id)),
+                [...undo((id) => viewsRef.current.get(id)), ...back],
                 "undo the change",
-              ).catch(() => undefined),
+              ).catch(() => undefined);
+            },
           },
         });
       })
@@ -543,6 +550,8 @@ export function CueGrid() {
           scrollRestore={scroll.scrollRestore}
           onScrollPositionChange={scroll.onScrollPositionChange}
           onEdit={onEdit}
+          onEdits={onEdits}
+          findRow={findRow}
           extraMenuItems={extraMenuItems}
           onTargetRowsChange={selection.onTargetRowsChange}
           deleteUndoable

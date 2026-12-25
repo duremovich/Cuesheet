@@ -11,6 +11,7 @@ import type { ViewConfig } from "../../../shared/views";
 import { DataGrid } from "../../components/grid";
 import type {
   CellDecoration,
+  CellEdit,
   Column,
   Group,
   InsertPosition,
@@ -219,6 +220,20 @@ export function TableGrid<V>(config: TableConfig<V>) {
     },
     [store, editOps],
   );
+
+  // A paste, a cleared range, an undo: one batch.
+  const onEdits = useCallback(
+    (edits: CellEdit[]) =>
+      mutateInBatches(
+        (b) => store.mutate(b),
+        edits.flatMap((e) => {
+          const v = byIdRef.current.get(e.rowId);
+          return v ? editOps(v, e.key, e.value) : [];
+        }),
+      ),
+    [store, editOps],
+  );
+  const findRow = useCallback((id: string) => byIdRef.current.get(id), []);
 
   // --- Bulk edit (S8): "Set field for selection…" ---
   const [bulk, setBulk] = useState<BulkEditRequest | null>(null);
@@ -460,6 +475,8 @@ export function TableGrid<V>(config: TableConfig<V>) {
             scrollRestore={scroll.scrollRestore}
             onScrollPositionChange={scroll.onScrollPositionChange}
             onEdit={onEdit}
+            onEdits={onEdits}
+            findRow={findRow}
             {...(canInsert ? { onInsert: insert } : {})}
             {...(config.moveOps ? { onMove } : {})}
             {...(config.deleteOps ? { onDelete } : {})}
