@@ -1,7 +1,7 @@
 // One WebSocket per open show page. Reconnects with backoff after network drops; stops for
 // good if the server refuses the upgrade (signed out, not a member, show gone, bad origin).
 // Closes on pagehide (reload, navigation) and reconnects if the page comes back from the
-// back/forward cache.
+// back/forward cache. A connection that stopped answering pings is dropped and replaced.
 import { useEffect, useRef, useState } from "react";
 import {
   HEARTBEAT_MS,
@@ -27,6 +27,13 @@ export interface ShowSocketState {
 }
 
 const MAX_BACKOFF_MS = 10_000;
+/** A ping unanswered this long (no message of any kind since) means the connection is dead. */
+export const PONG_TIMEOUT_MS = 15_000;
+/**
+ * A check this much later than planned (a hidden tab's throttled timers, a laptop's sleep)
+ * proves nothing: the pong may not have had its chance. It pings once more instead.
+ */
+const LATE_MS = 5_000;
 const REFUSED = new Set([401, 403, 404]);
 
 /**
@@ -65,8 +72,40 @@ export function useShowSocket(
     let attempt = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    /** Runs while a ping is unanswered. */
+    let pongCheck: ReturnType<typeof setTimeout> | undefined;
+    const stopHeartbeat = () => {
+      clearInterval(heartbeat);
+      clearTimeout(pongCheck);
+      pongCheck = undefined;
+    };
     /** The page is going away or sits in the back/forward cache: no reconnecting. */
     let hidden = false;
+
+    const retry = () => {
+      setState({ status: "disconnected", people: 0, clients: 0 });
+      const delay = Math.min(MAX_BACKOFF_MS, 500 * 2 ** attempt++);
+      retryTimer = setTimeout(connect, delay);
+    };
+
+    const ping = (sock: WebSocket, again = false) => {
+      if (sock.readyState !== WebSocket.OPEN) return;
+      sock.send(PING_FRAME);
+      const sentAt = Date.now();
+      pongCheck = setTimeout(() => {
+        pongCheck = undefined;
+        if (!again && Date.now() - sentAt > PONG_TIMEOUT_MS + LATE_MS) {
+          ping(sock, true);
+          return;
+        }
+        // Dead. Its close event can take minutes (the browser waits for the server's side),
+        // so let go of it now; what it still says is ignored.
+        stopHeartbeat();
+        ws = null;
+        sock.close(4000, "no pong");
+        retry();
+      }, PONG_TIMEOUT_MS);
+    };
 
     const connect = () => {
       setState((s) => ({ ...s, status: "connecting" }));
@@ -76,16 +115,20 @@ export function useShowSocket(
       ws.onopen = () => {
         opened = true;
         heartbeat = setInterval(() => {
-          if (ws?.readyState === WebSocket.OPEN) ws.send(PING_FRAME);
+          if (pongCheck === undefined) ping(sock);
         }, HEARTBEAT_MS);
       };
       ws.onmessage = (e) => {
+        if (sock !== ws) return;
+        // Anything it says shows it's alive.
+        clearTimeout(pongCheck);
+        pongCheck = undefined;
         const msg = parseServerMessage(e.data);
         if (msg) onMessageRef.current?.(msg);
         if (msg?.type === "revoked") {
           // Access was taken away (removed from the show, signed out): terminal.
           stopped = true;
-          clearInterval(heartbeat);
+          stopHeartbeat();
           setState({ status: "unauthorized", people: 0, clients: 0 });
           ws?.close(1000, "revoked");
           return;
@@ -104,16 +147,14 @@ export function useShowSocket(
       ws.onclose = async () => {
         // A socket closed on pagehide may report in only after pageshow opened a new one.
         if (sock !== ws) return;
-        clearInterval(heartbeat);
+        stopHeartbeat();
         if (stopped || hidden) return;
         if (!opened && (await upgradeWasRefused(showId))) {
           if (!stopped) setState({ status: "unauthorized", people: 0, clients: 0 });
           return; // terminal: retrying can't help
         }
         if (stopped || hidden) return;
-        setState({ status: "disconnected", people: 0, clients: 0 });
-        const delay = Math.min(MAX_BACKOFF_MS, 500 * 2 ** attempt++);
-        retryTimer = setTimeout(connect, delay);
+        retry();
       };
     };
 
@@ -124,7 +165,7 @@ export function useShowSocket(
     const onPageHide = () => {
       hidden = true;
       clearTimeout(retryTimer);
-      clearInterval(heartbeat);
+      stopHeartbeat();
       ws?.close(1000, "page hidden");
     };
     const onPageShow = (e: PageTransitionEvent) => {
@@ -142,7 +183,7 @@ export function useShowSocket(
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
       clearTimeout(retryTimer);
-      clearInterval(heartbeat);
+      stopHeartbeat();
       ws?.close(1000, "leaving show");
     };
   }, [showId]);

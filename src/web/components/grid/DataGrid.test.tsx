@@ -291,6 +291,14 @@ describe("DataGrid editing", () => {
     expect(cell("r1", "name").textContent).toBe("a");
   });
 
+  it("a character typed on a checkbox doesn't toggle it", () => {
+    const s = spies();
+    render(<Harness initial={THREE} s={s} />);
+    pointerDown(cell("r3", "done"));
+    press("x");
+    expect(s.onEdit).not.toHaveBeenCalled();
+  });
+
   it("toggles checkboxes with Enter", () => {
     const s = spies();
     render(<Harness initial={THREE} s={s} />);

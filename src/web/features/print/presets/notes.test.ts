@@ -6,11 +6,13 @@ import {
   contentNames,
   groupByCue,
   groupByPerson,
+  MAILTO_MAX,
   mailtoHref,
   NO_CUE_GROUP,
   noteRows,
   noteSessions,
   notesEmailBody,
+  notesMailto,
   UNASSIGNED_GROUP,
 } from "./notes";
 
@@ -154,10 +156,45 @@ describe("notes print presets", () => {
       ].join("\n"),
     );
     const short = notesEmailBody(zoe, { show: "Hot", session: null, max: 40 });
-    expect(short).toMatch(/…and 2 more\.$/);
+    expect(short).toMatch(/\n\(Shortened to fit an email: 3 more notes not shown\.\)$/);
     expect(mailtoHref("zoe@x.test", "Hot notes – Tech 1", "a b")).toBe(
       "mailto:zoe@x.test?subject=Hot%20notes%20%E2%80%93%20Tech%201&body=a%20b",
     );
+  });
+
+  it("a mailto stays within the limit once encoded, cut on whole characters, the link whole", () => {
+    const link = `https://c.test/s/${"k".repeat(43)}`;
+    const family = "👨‍👩‍👧";
+    const bodyOf = (href: string) => decodeURIComponent(href.split("&body=")[1] ?? "");
+    const mail = (bodies: string[], name = "Hot") => {
+      const d = show();
+      d.tables.notes.clear();
+      bodies.forEach((b, i) => {
+        d.tables.notes.set(`m${i}`, note(`m${i}`, b, i));
+        d.joins.noteAssignees.set(`m${i}`, ["pz"]);
+      });
+      const zoe = groupByPerson(noteRows(d, null)).find((g) => g.person?.id === "pz");
+      if (!zoe) throw new Error("no group");
+      return notesMailto(zoe, { show: name, session: "Tech 1", link });
+    };
+
+    const fits = bodyOf(mail(["short", "notes"]));
+    expect(fits).toContain("- short\n- notes\n\nPrintable list: ");
+    expect(fits).not.toContain("Shortened");
+
+    for (const href of [
+      mail(Array.from({ length: 40 }, (_, i) => `ünïcödé note ${i}, "quoted" — with dashes`)),
+      mail([family.repeat(200)]),
+      mail(["x".repeat(5000)], family.repeat(60)),
+    ]) {
+      expect(href.length).toBeLessThanOrEqual(MAILTO_MAX);
+      expect(href.length).toBeGreaterThan(MAILTO_MAX * 0.8);
+      expect(bodyOf(href)).toContain("(Shortened to fit an email");
+      expect(bodyOf(href).endsWith(`\n\nPrintable list: ${link}`)).toBe(true);
+    }
+    // One note too long on its own is cut, between whole characters, not left out.
+    const line = bodyOf(mail([family.repeat(200)])).split("\n")[2] ?? "";
+    expect(line).toMatch(new RegExp(`^- (${family})+…$`));
   });
 
   it("page rules: running header/footer strings are escaped; page N of M", () => {

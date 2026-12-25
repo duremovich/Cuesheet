@@ -67,26 +67,47 @@ export function ShowWorkspace({ data }: { data: ShowResponse }) {
   const canEdit = role === "owner" || role === "editor";
   // Name and session can change while the show is open (`{type:"show"}`).
   const showName = useShowStore((s) => s.show?.name) ?? data.show.name;
-  const currentSession =
-    useShowStore((s) => s.show?.currentSession) ?? data.show.currentSession ?? null;
+  // Null once it's cleared, whatever it was when the show was opened.
+  const currentSession = useShowStore((s) =>
+    s.show ? s.show.currentSession : (data.show.currentSession ?? null),
+  );
   const [searchParams] = useSearchParams();
   const currentCue = searchParams.get("cue");
   // ⌘/Ctrl+Shift+. anywhere in the show: tech mode at the current cue.
   useTechShortcut(showId, currentCue);
 
-  // Members (for note authors, and Show settings).
+  // Members (for note authors, and Show settings). Loaded again when Show settings opens or
+  // changes them, when someone we can't name (or with a new name) comes online, and after a
+  // dropped connection. A failed load keeps the list there was.
   const [members, setMembers] = useState<MemberDTO[] | null>(null);
   const loadMembers = useCallback(() => {
     api
       .members(showId)
       .then((r) => setMembers(r.members))
-      .catch(() => setMembers([]));
+      .catch(() => undefined);
   }, [showId]);
   useEffect(loadMembers, [loadMembers]);
   const memberNames = useMemo(
     () => new Map((members ?? []).map((m) => [m.userId, m.name])),
     [members],
   );
+  const strangers = members
+    ? (socket.users ?? [])
+        .filter((u) => !u.id.startsWith("share:") && memberNames.get(u.id) !== u.name)
+        .map((u) => `${u.id} ${u.name}`)
+        .join()
+    : "";
+  useEffect(() => {
+    if (strangers) loadMembers();
+  }, [strangers, loadMembers]);
+  const wasOffline = useRef(false);
+  useEffect(() => {
+    if (socket.status === "disconnected") wasOffline.current = true;
+    else if (socket.status === "connected" && wasOffline.current) {
+      wasOffline.current = false;
+      loadMembers();
+    }
+  }, [socket.status, loadMembers]);
 
   const reportError = useCallback(
     (e: unknown, what: string) => {

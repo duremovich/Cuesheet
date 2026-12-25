@@ -2,6 +2,7 @@
 // active unit, computed PPI / pitch / aspect / image width, and the calculator in the row
 // panel; `images` (set photos) with thumbnails, and the gallery layout (R13, R19).
 import { useMemo, useRef } from "react";
+import type { SurfaceRow } from "../../../shared/tables";
 import { reverseJoin, ViewCache } from "../../lib/show-selectors";
 import { useShowStore, useShowStoreInstance } from "../../lib/show-store";
 import { attachmentsOf, isImage } from "../attachments/selectors";
@@ -124,24 +125,11 @@ export function SurfaceGrid() {
             moveOps: (v, pos) => [
               { op: "move", table: "surfaces", id: v.id, ...placementFor(pos, undefined, v.id) },
             ],
-            deleteOps: (views) => {
-              const ids = new Set(views.map((v) => v.id));
-              const regions = [...store.getState().tables.surfaces.values()].filter(
-                (s) => s.parent_id && ids.has(s.parent_id) && !ids.has(s.id),
-              ).length;
-              const what =
-                views.length === 1
-                  ? `Delete surface ${views[0]?.surface.name || "(unnamed)"}?`
-                  : `Delete ${views.length} surfaces?`;
-              const effect =
-                regions > 0
-                  ? ` ${regions} ${regions === 1 ? "region becomes a" : "regions become"} top-level ${regions === 1 ? "surface" : "surfaces"}.`
-                  : "";
-              if ((views.length === 1 || regions > 0) && !window.confirm(`${what}${effect}`)) {
-                return [];
-              }
-              return views.map((v) => ({ op: "delete", table: "surfaces", id: v.id }));
-            },
+            deleteConfirm: (views) => ({
+              always: true,
+              message: surfaceDeleteMessage(views, store.getState().tables.surfaces.values()),
+            }),
+            deleteOps: (views) => views.map((v) => ({ op: "delete", table: "surfaces", id: v.id })),
           }
         : {})}
       panelTitle={(v) => v.surface.name || v.surface.channel || "Surface"}
@@ -161,4 +149,24 @@ export function SurfaceGrid() {
       }
     />
   );
+}
+
+/** "Delete surface C WALL? 2 regions become top-level surfaces." */
+export function surfaceDeleteMessage(
+  views: readonly SurfaceView[],
+  surfaces: Iterable<SurfaceRow>,
+): string {
+  const ids = new Set(views.map((v) => v.id));
+  const regions = [...surfaces].filter(
+    (s) => s.parent_id && ids.has(s.parent_id) && !ids.has(s.id),
+  ).length;
+  const what =
+    views.length === 1
+      ? `Delete surface ${views[0]?.surface.name || "(unnamed)"}?`
+      : `Delete ${views.length} surfaces?`;
+  const effect =
+    regions > 0
+      ? ` ${regions} ${regions === 1 ? "region becomes a" : "regions become"} top-level ${regions === 1 ? "surface" : "surfaces"}.`
+      : "";
+  return `${what}${effect}`;
 }

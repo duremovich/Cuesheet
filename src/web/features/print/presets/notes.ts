@@ -143,35 +143,92 @@ export function contentNames(r: NotePrintRow): string {
   return r.content.map((c) => c.name || "(unnamed content)").join(", ");
 }
 
+/** The longest mailto: link common mail apps and Windows accept, near enough. */
+export const MAILTO_MAX = 2000;
+
+const encodedLength = (text: string) => encodeURIComponent(text).length;
+
+/** `text`, cut after a whole character to at most `max` once URL-encoded, "…" included. */
+function clipEncoded(text: string, max: number): string {
+  if (encodedLength(text) <= max) return text;
+  let out = "";
+  let used = encodedLength("…");
+  for (const { segment } of new Intl.Segmenter().segment(text)) {
+    used += encodedLength(segment);
+    if (used > max) break;
+    out += segment;
+  }
+  return `${out.trimEnd()}…`;
+}
+
+/** Less room than this isn't worth filling with the start of a note. */
+const MIN_CUT = 60;
+
 /**
  * A plain-text summary of one person's notes (the "Distribute notes" email body), open
- * ones first; capped so the mailto: link stays within what mail apps accept.
+ * ones first, at most `max` long once URL-encoded: a note that doesn't fit is left out (the
+ * first of them cut short instead when there's room) and the text says so. The share link
+ * is always whole.
  */
 export function notesEmailBody(
   group: NoteGroup,
   opts: { show: string; session: string | null; link?: string | null; max?: number },
 ): string {
   const max = opts.max ?? 1500;
-  const lines = [
-    `${opts.show} notes${opts.session ? ` – ${opts.session}` : ""} for ${group.title}:`,
-    "",
-  ];
-  let used = lines.join("\n").length;
-  let omitted = 0;
-  for (const r of group.rows) {
+  const head = clipEncoded(
+    `${opts.show} notes${opts.session ? ` – ${opts.session}` : ""} for ${group.title}`,
+    400,
+  );
+  const notes = group.rows.map((r) => {
     const cue = r.cues.length ? `Q ${cueNumbers(r)}: ` : "";
     const status = isOpen(r.note) ? "" : " (done)";
-    const line = `- ${cue}${(r.note.body ?? "(photo)").replace(/\s+/g, " ").trim()}${status}`;
-    if (used + line.length + 1 > max) {
-      omitted++;
-      continue;
-    }
-    lines.push(line);
-    used += line.length + 1;
+    return `- ${cue}${(r.note.body ?? "(photo)").replace(/\s+/g, " ").trim()}${status}`;
+  });
+  const build = (lines: string[], shortened: string | null) =>
+    [
+      `${head}:`,
+      "",
+      ...lines,
+      ...(shortened ? ["", shortened] : []),
+      ...(opts.link ? ["", `Printable list: ${opts.link}`] : []),
+    ].join("\n");
+  const whole = build(notes, null);
+  if (encodedLength(whole) <= max) return whole;
+
+  const shortened = (omitted: number) =>
+    omitted > 0
+      ? `(Shortened to fit an email: ${omitted} more ${omitted === 1 ? "note" : "notes"} not shown.)`
+      : "(Shortened to fit an email.)";
+  const newline = encodedLength("\n");
+  // The room left for notes, keeping it for the longest "shortened" line.
+  let room = max - encodedLength(build([], shortened(notes.length + 1)));
+  const lines: string[] = [];
+  let cut = false;
+  let omitted = 0;
+  for (const note of notes) {
+    const size = encodedLength(note) + newline;
+    if (size <= room) {
+      lines.push(note);
+      room -= size;
+    } else if (!cut && room >= MIN_CUT) {
+      const start = clipEncoded(note, room - newline);
+      lines.push(start);
+      room -= encodedLength(start) + newline;
+      cut = true;
+    } else omitted++;
   }
-  if (omitted) lines.push(`…and ${omitted} more.`);
-  if (opts.link) lines.push("", `Printable list: ${opts.link}`);
-  return lines.join("\n");
+  return build(lines, shortened(omitted));
+}
+
+/** The email to one person: their notes as text, within `MAILTO_MAX` as a whole. */
+export function notesMailto(
+  group: NoteGroup,
+  opts: { show: string; session: string | null; link?: string | null },
+): string {
+  const to = group.person?.email ?? null;
+  const subject = clipEncoded(`${opts.show} notes${opts.session ? ` – ${opts.session}` : ""}`, 300);
+  const max = MAILTO_MAX - mailtoHref(to, subject, "").length;
+  return mailtoHref(to, subject, notesEmailBody(group, { ...opts, max }));
 }
 
 export function mailtoHref(to: string | null, subject: string, body: string): string {

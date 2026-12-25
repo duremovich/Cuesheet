@@ -367,6 +367,8 @@ export function TableGrid<V>(config: TableConfig<V>) {
         columns={view.columns}
         rows={view.rows}
         groups={view.groups}
+        sort={view.sort}
+        sortColumns={view.sortColumns}
         colorRules={view.colorRules}
         rowId={config.rowId}
         viewId={view.viewId}

@@ -857,6 +857,8 @@ export function DataGrid<Row>(props: DataGridProps<Row>) {
       return;
     }
     if (!col || !isEditable(col, it.row)) return;
+    // Enter toggles a checkbox; a typed character isn't a value for one.
+    if (col.type === "checkbox" && initial !== undefined) return;
     // Editing always holds the row in place (e.g. after Escape released it).
     if (ref.current.hold?.id !== id) {
       const h = holdFor(id, ref.current.items);

@@ -9,7 +9,8 @@
 //   and rethrow.
 // - WS `ops` with prevVersion == our version: apply. Our own echo (same clientId) also
 //   retires the batch in flight. prevVersion > our version: we missed something → refetch
-//   the snapshot. `version` messages newer than ours → refetch.
+//   the snapshot. `version` messages newer than ours → refetch. A refetch that fails is
+//   tried again until one works (nothing else would tell us we're behind).
 import {
   createContext,
   createElement,
@@ -34,7 +35,7 @@ import type {
 import type { OrderedTableName, Row, TableName, ViewRow, ViewTable } from "../../shared/tables";
 import { isOrderedTable } from "../../shared/tables";
 import type { ServerMessage } from "../../shared/ws";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { applyResolved, emptyData, fromSnapshot, resolveLocal, type ShowData } from "./show-state";
 import { staleBuild } from "./staleBuild";
 import { type ShowSocketState, useShowSocket } from "./useShowSocket";
@@ -44,6 +45,11 @@ export type { AnyRow, FieldOption, FieldOptions, Row, TableName } from "../../sh
 export type { ShowData } from "./show-state";
 
 export type StoreStatus = "loading" | "ready" | "error";
+
+/** Failed snapshot refetches: 1 s, 2 s, 4 s … up to this. */
+const MAX_REFETCH_DELAY_MS = 30_000;
+/** Answers that retrying can't change: signed out, no access, show gone. */
+const REFUSED = new Set([401, 403, 404]);
 
 /** Immutable snapshot of what the UI shows (confirmed + optimistic). */
 export interface ShowState extends ShowData {
@@ -144,6 +150,8 @@ export class ShowStoreImpl implements ShowStore {
   /** Messages that arrive while a snapshot is loading; replayed after it. */
   private buffered: ServerMessage[] | null = null;
   private refetchAgain = false;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private failedRefetches = 0;
   private disposed = false;
   private readonly userId: string;
   private readonly now: () => number;
@@ -246,6 +254,7 @@ export class ShowStoreImpl implements ShowStore {
    */
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.retryTimer);
   }
 
   /** Resolves once every batch has been answered (or has failed). */
@@ -331,6 +340,7 @@ export class ShowStoreImpl implements ShowStore {
       this.refetchAgain = true;
       return;
     }
+    clearTimeout(this.retryTimer);
     this.buffered = [];
     try {
       do {
@@ -341,11 +351,15 @@ export class ShowStoreImpl implements ShowStore {
         this.confirmed = fromSnapshot(snap, this.confirmed);
         this.loadStatus = "ready";
         this.error = null;
+        this.failedRefetches = 0;
       } while (this.refetchAgain);
     } catch (e) {
       if (this.loadStatus === "loading") {
         this.loadStatus = "error";
         this.error = e instanceof Error ? e.message : String(e);
+      } else if (!this.disposed && !(e instanceof ApiError && REFUSED.has(e.status))) {
+        const delay = Math.min(MAX_REFETCH_DELAY_MS, 1000 * 2 ** this.failedRefetches++);
+        this.retryTimer = setTimeout(() => void this.refetch(), delay);
       }
     } finally {
       const replay = this.buffered ?? [];

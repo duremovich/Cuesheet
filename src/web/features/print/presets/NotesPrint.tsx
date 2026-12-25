@@ -20,12 +20,11 @@ import {
   cueNumbers,
   groupByCue,
   groupByPerson,
-  mailtoHref,
   type NoteGroup,
   type NotePrintRow,
   noteRows,
   noteSessions,
-  notesEmailBody,
+  notesMailto,
   typeText,
 } from "./notes";
 
@@ -285,8 +284,8 @@ function Distribute({
   }, [canShare, ws.showId]);
   const people = groups.filter((g) => g.person);
   /** This person's live link for this session (session + person enforced by the server). */
-  const pathFor = (personId: string): string | undefined => {
-    const link = (links ?? []).find(
+  const pathFor = (personId: string, list = links): string | undefined => {
+    const link = (list ?? []).find(
       (l) =>
         l.preset === "by-person" &&
         l.revokedAt === null &&
@@ -298,27 +297,30 @@ function Distribute({
     return link ? known[link.id] : undefined;
   };
   const missing = people.filter((g) => !pathFor(g.id));
-  const subject = `${ws.showName} notes${session ? ` – ${session}` : ""}`;
 
   // One link per recipient: each sees only their own notes for this session.
   const createAll = async () => {
     setError(null);
     setBusy(true);
     try {
-      const made: ShareLinkDTO[] = [];
-      for (const g of missing) {
+      // The list as it is now: one that failed to load, or is out of date, would make links
+      // people already have.
+      const current = (await api.shareLinks(ws.showId)).links;
+      setLinks(current);
+      for (const g of people) {
+        if (pathFor(g.id, current)) continue;
         const r = await api.createShareLink(ws.showId, {
           kind: "print",
           table: "notes",
           preset: "by-person",
           options: session ? { session, person: g.id } : { person: g.id },
-          label: `${g.title} – ${subject}`,
+          label: `${g.title} – ${ws.showName} notes${session ? ` – ${session}` : ""}`,
         });
+        // Each one as it's made: if a later one fails, trying again makes only the rest.
         rememberLink(ws.showId, r.link.id, r.path);
-        made.push(r.link);
+        setKnown((k) => ({ ...k, [r.link.id]: r.path }));
+        setLinks((l) => [r.link, ...(l ?? [])]);
       }
-      setKnown(rememberedLinks(ws.showId));
-      setLinks((l) => [...made, ...(l ?? [])]);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -363,14 +365,13 @@ function Distribute({
         {people.map((g) => {
           const path = pathFor(g.id);
           const personal = path ? shareUrl(path) : null;
-          const body = notesEmailBody(g, { show: ws.showName, session, link: personal });
           return (
             <li key={g.id} data-testid="distribute-person">
               <span>
                 {g.title}{" "}
                 <span className="muted">({g.rows.filter((r) => isOpen(r.note)).length} open)</span>
               </span>
-              <a href={mailtoHref(g.person?.email ?? null, subject, body)}>
+              <a href={notesMailto(g, { show: ws.showName, session, link: personal })}>
                 Email{g.person?.email ? "" : " (no address)"}
               </a>
               {personal && (
