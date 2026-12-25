@@ -2,7 +2,7 @@
 // never writes back over someone else's change.
 import { act, useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { press, render, setInputValue } from "../../test/dom";
+import { click, press, render, setInputValue } from "../../test/dom";
 
 const h = vi.hoisted(() => ({
   surface: {} as Record<string, unknown>,
@@ -50,6 +50,29 @@ it("Escape reverts the field and writes nothing; Enter still commits", () => {
   setInputValue(input("width"), "5");
   press("Enter");
   expect(h.writes).toEqual([{ width: 5 }]);
+});
+
+it("a refused PPI doesn't become the locked one", () => {
+  click(document.querySelector('[aria-label="Keep the PPI fixed"]') as HTMLElement);
+  const type = (id: string, text: string) => {
+    act(() => input(id).focus());
+    setInputValue(input(id), text);
+    press("Enter");
+  };
+  type("ppi", "9000000");
+  expect(h.writes).toEqual([]);
+  press("Escape");
+  // Still the PPI the lock was put on at: twice the width, twice the pixels.
+  type("width", "8");
+  expect(h.writes).toEqual([{ width: 8, pixel_width: 2000 }]);
+});
+
+it("a comma that isn't a thousands separator is refused", () => {
+  act(() => input("ppi").focus());
+  setInputValue(input("ppi"), "1,5");
+  press("Enter");
+  expect(input("ppi").getAttribute("aria-invalid")).toBe("true");
+  expect(h.writes).toEqual([]);
 });
 
 it("leaving an untouched field doesn't undo a change someone else made meanwhile", () => {

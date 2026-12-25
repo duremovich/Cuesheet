@@ -98,7 +98,7 @@ underlined; an unnumbered cue suggests the midpoint number). Source: `src/web/pa
 | Type | Value | Cleared (Delete/Backspace) |
 | --- | --- | --- |
 | text, longtext | `string` | `""` |
-| number | `number \| null` (typed text is parsed; `1,250.5` ok) | `null` |
+| number | `number \| null` (typed text is parsed; `1,250.5` ok, `1,5` refused) | `null` |
 | checkbox | `boolean` | `false` |
 | select | option `value` or `null` | `null` |
 | multiselect | option `value[]` | `[]` |
@@ -121,7 +121,8 @@ Link values carry labels so the grid can render and undo without lookups. The co
   appends to it and expands it.
 - **Live sort** (`sort` set): the grid sorts (stable, multi-key, **empty values last** in
   both directions; cue-number-like strings compare by `compareNumericText`: the decimal
-  numerically, then the letter suffix, so 14.2 < 14.25 < 14.3 < 14.3A < 14.5). The row
+  numerically, then the letter suffix, so 14.2 < 14.25 < 14.3 < 14.3A < 14.5; other strings starting
+  with a number sort among them by it, "14.3 (cut)" after 14.3). The row
   you're in is **held in its slot** (its position within its group) while focus stays in
   it, whatever its own values or its neighbors' values do, including remote edits. When
   focus leaves the row (another row, Escape when not editing, focus leaving the grid), it
@@ -157,14 +158,15 @@ Link values carry labels so the grid can render and undo without lookups. The co
 | ⌘/Ctrl+D | Duplicate row (insert below, then its editable, non-empty columns as one `onEdits`, hidden ones included); only rows with an editable cell, never section rows (also hidden from the row menu otherwise) | |
 | ⌘/Ctrl+Z, ⌘/Ctrl+Shift+Z (or ⌘/Ctrl+Y) | Undo / redo edits made through this grid | |
 | ⌘/Ctrl+A | Select all rows (of expanded groups) | |
-| ⌘/Ctrl+C / V | Copy TSV (row selection, range or cell) / paste TSV from the active cell | |
+| ⌘/Ctrl+C / V | Copy TSV (row selection, range or cell) / paste TSV from the active cell. Numbers and lengths copy at full precision; quotes around a pasted field are dropped only when it holds a tab, newline or quote (as spreadsheets and our copy write it), so dialogue keeps its quotes | |
 | Shift+F10, ContextMenu | Row menu (↑/↓/Home/End, Enter, Escape returns to the cell) | |
 | On a group header | Enter / Space toggles; ← collapses; → expands; ⌘/Ctrl+Shift+Enter adds a row to the group | |
 
 Keys during IME composition (`isComposing`) are left to the input method, in cells and
 pickers.
 
-**Pickers** (select, multiselect, link, multilink): typing filters; ↑/↓ move; Enter picks
+**Pickers** (select, multiselect, link, multilink): typing filters; ↑/↓ or moving the mouse
+(not a list opening under a still one) move the highlight; Enter picks
 (stays on the cell); Tab picks and moves right; Escape closes. Multi pickers stay open
 after a pick, toggle already-picked items off, and Backspace in an empty search removes
 the last chip. Link pickers list recently picked records first (per column, in memory) and

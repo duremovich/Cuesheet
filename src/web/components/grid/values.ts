@@ -10,6 +10,7 @@ import {
   lengthsEqual,
   parseLength,
   parsePixelSize,
+  ungroupNumber,
 } from "../../../shared/units";
 import type { Column, ColumnType, PickerItem } from "./types";
 
@@ -87,7 +88,7 @@ export function parseText<Row>(col: Column<Row>, text: string): unknown {
     case "longtext":
       return text;
     case "number": {
-      const t = text.trim().replace(/,/g, "");
+      const t = ungroupNumber(text.trim());
       if (t === "") return null;
       const n = Number(t);
       return Number.isFinite(n) ? n : NOT_PARSED;
@@ -136,7 +137,9 @@ export function parseError<Row>(col: Column<Row>, text: string): string | null {
       return r && "error" in r ? r.error : null;
     }
     case "number":
-      return `Not a number: "${text.trim()}"`;
+      return /^[\d.,+-]*,[\d.,]*$/.test(text.trim())
+        ? `Use a number like 1.5 or 1,200: "${text.trim()}"`
+        : `Not a number: "${text.trim()}"`;
     default:
       return `Not a valid ${col.title}: "${text.trim()}"`;
   }
@@ -158,9 +161,14 @@ export function shortParseError(error: string): string {
   return short || error;
 }
 
-/** Clipboard text for a cell: lengths at full precision (with their unit), else as shown. */
+/**
+ * Clipboard text for a cell: numbers and lengths (with their unit) at full precision, else as
+ * shown.
+ */
 export function copyText<Row>(col: Column<Row>, v: unknown): string {
-  return col.type === "measurement" ? editTextOf(col, v) : formatValue(col, v);
+  return col.type === "measurement" || col.type === "number"
+    ? editTextOf(col, v)
+    : formatValue(col, v);
 }
 
 export function valuesEqual(a: unknown, b: unknown, type?: ColumnType): boolean {
@@ -190,34 +198,38 @@ export function toTsv(rows: string[][]): string {
   return rows.map((r) => r.map(tsvField).join("\t")).join("\n");
 }
 
+/**
+ * The quoted field starting at `src[start]` (a `"`) and where it ends, or null when those
+ * quotes are text: spreadsheets (and `toTsv`) quote only a field holding a tab, newline or
+ * quote, and end it at the field's end. So pasted dialogue ("Hello," she said) stays as is.
+ */
+function quotedField(src: string, start: number): { text: string; end: number } | null {
+  let i = start + 1;
+  for (;;) {
+    i = src.indexOf('"', i);
+    if (i < 0) return null;
+    if (src[i + 1] !== '"') break;
+    i += 2;
+  }
+  const next = src[i + 1];
+  if (next !== undefined && next !== "\t" && next !== "\n") return null;
+  const raw = src.slice(start + 1, i);
+  return /["\t\n]/.test(raw) ? { text: raw.replace(/""/g, '"'), end: i + 1 } : null;
+}
+
 /** Parses TSV with spreadsheet-style quoting ("a\tb" fields, "" escapes, quoted newlines). */
 export function parseTsv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
   let i = 0;
-  let quoted = false;
   const src = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
   while (i < src.length) {
     const ch = src[i] as string;
+    const quoted = ch === '"' && field === "" ? quotedField(src, i) : null;
     if (quoted) {
-      if (ch === '"') {
-        if (src[i + 1] === '"') {
-          field += '"';
-          i += 2;
-          continue;
-        }
-        quoted = false;
-        i++;
-        continue;
-      }
-      field += ch;
-      i++;
-      continue;
-    }
-    if (ch === '"' && field === "") {
-      quoted = true;
-      i++;
+      field = quoted.text;
+      i = quoted.end;
     } else if (ch === "\t") {
       row.push(field);
       field = "";

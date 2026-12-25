@@ -17,6 +17,7 @@ import {
   TOGGLE_UNITS,
   UNIT_LABELS,
   type Unit,
+  ungroupNumber,
 } from "../../../shared/units";
 import { useShowStore, useShowStoreInstance } from "../../lib/show-store";
 import { useWorkspace } from "../show/workspace";
@@ -240,8 +241,12 @@ export function SurfaceCalculator({
     return undefined;
   };
   const edit = (field: CalcField) => (v: number | null) => {
-    if (field === "ppi" && lock === "ppi" && v !== null) setRefs((x) => ({ ...x, ppi: v }));
-    return apply(applyCalcEdit(s, field, v, lock, aspect, refs));
+    const refused = apply(applyCalcEdit(s, field, v, lock, aspect, refs));
+    // Only a PPI that was applied becomes the locked one.
+    if (!refused && field === "ppi" && lock === "ppi" && v !== null) {
+      setRefs((x) => ({ ...x, ppi: v }));
+    }
+    return refused;
   };
   const setLock = (l: Lock) => {
     setChosenLock(l);
@@ -253,7 +258,7 @@ export function SurfaceCalculator({
     return r === null ? null : "m" in r ? r.m : r;
   };
   const pixelParse: Parse = (t) => {
-    const x = t.trim().replace(/px$/i, "").trim().replace(/,/g, "");
+    const x = ungroupNumber(t.trim().replace(/px$/i, "").trim());
     if (!x) return null;
     const n = Number(x);
     if (!Number.isInteger(n) || n < 1 || n > MAX_PIXELS) {
@@ -262,7 +267,7 @@ export function SurfaceCalculator({
     return n;
   };
   const ppiParse: Parse = (t) => {
-    const x = t.trim().replace(/,/g, "");
+    const x = ungroupNumber(t.trim());
     if (!x) return null;
     const n = Number(x);
     return Number.isFinite(n) && n > 0 ? n : { error: "PPI must be a number above 0" };

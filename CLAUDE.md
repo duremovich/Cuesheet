@@ -959,7 +959,8 @@ position is kept outside React.
   line (`parseError`); the row panel shows the reason under the field; the calculator
   under its input. Nothing is written. A `Column.parse(text) → {value} | {error}` overrides
   a column's parsing (the lens ratio column accepts `1.5` or `1.5:1`). Copying measurement
-  cells copies the precise edit text (`copyText`), so pasting loses nothing.
+  and number cells copies the precise edit text (`copyText`), so pasting loses nothing.
+  Commas in numbers only separate thousands (`ungroupNumber`: `1,200`); `1,5` is refused.
 - **Limits** (server `FieldSpec` `min`/`minExclusive`/`max`/`integer`, checked by the op
   engine, and the same on input): lengths 0–1000 m, pixel sizes whole 1–100,000, lens
   ratio above 0 up to 100.

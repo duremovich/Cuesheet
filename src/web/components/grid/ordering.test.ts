@@ -39,6 +39,24 @@ describe("compareValues", () => {
     const nums = ["14.3", "14.25", "2", "14.2", "10"];
     expect([...nums].sort(compareValues)).toEqual(["2", "10", "14.2", "14.25", "14.3"]);
   });
+  it("is one consistent order for mixed formats", () => {
+    const all = [
+      ...["14.25", "14.3", "14.3A", "14.3 (cut)", "14.10.1", "14-15", "14", "2", "-1", ".5"],
+      ...["Intro", "A10", "a9", "(none)", "10.3.0.1", "10.20.0.1", "9,500", "3 people"],
+    ];
+    const s = (a: string, b: string) => Math.sign(compareValues(a, b));
+    for (const a of all) {
+      for (const b of all) {
+        expect(s(a, b) + s(b, a), `${a} / ${b}`).toBe(0);
+        for (const c of all) {
+          if (s(a, b) < 0 && s(b, c) < 0) expect(s(a, c), `${a} < ${b} < ${c}`).toBe(-1);
+        }
+      }
+    }
+    expect(
+      ["14.3 (cut)", "10.20.0.1", "Intro", "14.25", "10.3.0.1", "14.3"].sort(compareValues),
+    ).toEqual(["10.3.0.1", "10.20.0.1", "14.25", "14.3", "14.3 (cut)", "Intro"]);
+  });
   it("uses natural, case-insensitive order for other strings", () => {
     expect(["b10", "B2", "a"].sort(compareValues)).toEqual(["a", "B2", "b10"]);
   });

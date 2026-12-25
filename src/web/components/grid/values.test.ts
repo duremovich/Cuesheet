@@ -46,6 +46,20 @@ describe("TSV", () => {
     ];
     expect(parseTsv(toTsv(grid))).toEqual(grid);
   });
+  it("keeps the quotes of pasted dialogue", () => {
+    const line = '"Hello," she said, "come in."';
+    expect(parseTsv(line)).toEqual([[line]]);
+    expect(parseTsv('"Hi there"\n"Bye"\tx')).toEqual([['"Hi there"'], ['"Bye"', "x"]]);
+    expect(parseTsv('"Never closed\nnext')).toEqual([['"Never closed'], ["next"]]);
+    // A copy of the same text is quoted, and comes back exactly.
+    const own = [
+      ['"Hi there"', line],
+      ['""', '"'],
+      ['"a\n', "b"],
+    ];
+    expect(parseTsv(toTsv(own))).toEqual(own);
+    expect(parseTsv('"6"" pipe"\t"two\nlines"')).toEqual([['6" pipe', "two\nlines"]]);
+  });
   it("parses spreadsheet output with CRLF and a trailing newline", () => {
     expect(parseTsv("a\tb\r\nc\td\r\n")).toEqual([
       ["a", "b"],
@@ -59,6 +73,16 @@ describe("parseText", () => {
     expect(parseText(col("number"), " 1,234.5 ")).toBe(1234.5);
     expect(parseText(col("number"), "")).toBeNull();
     expect(parseText(col("number"), "abc")).toBe(NOT_PARSED);
+  });
+  it("takes commas only as thousands separators", () => {
+    const n = col("number");
+    expect(parseText(n, "1,200")).toBe(1200);
+    expect(parseText(n, "-12,345.6")).toBe(-12345.6);
+    for (const t of ["1,5", "0,125", "1,20", "1200,000", "1,,200", "1.5,000"]) {
+      expect(parseText(n, t)).toBe(NOT_PARSED);
+    }
+    expect(parseError(n, "1,5")).toBe('Use a number like 1.5 or 1,200: "1,5"');
+    expect(shortParseError(parseError(n, "1,5") ?? "")).toBe("Not a number");
   });
   it("matches select options by value or label, case-insensitively", () => {
     const c = col("select", { options: [{ value: "CUED", label: "Cued" }, { value: "x" }] });

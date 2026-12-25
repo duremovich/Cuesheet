@@ -215,6 +215,14 @@ export function parseLensRatio(text: string): number | null | { error: string } 
   return n;
 }
 
+/**
+ * Number text without its thousands commas: "1,200" and "12,345.6" → plain. Any other comma
+ * stays ("1,5", which could mean 1.5 or 15), so `Number()` refuses the text.
+ */
+export function ungroupNumber(text: string): string {
+  return /^[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?$/.test(text) ? text.replace(/,/g, "") : text;
+}
+
 // ---- formatting ----
 
 /** Default rounding of the ft-in display: to the nearest 1/8 inch. */
