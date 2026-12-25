@@ -632,7 +632,7 @@ views" below).
   return shared views plus the caller's own; the DO sends ops on a personal view only to
   its owner's sockets (tagged by user id) and everyone else gets the same `ops` message
   without them (possibly empty), so versions stay gap-free (`Batch.viewOwners`,
-  `ShowDO.broadcastBatch`). **Defaults:** `seedDefaultViews` runs when the DO starts and
+  `ShowDO.broadcastBatch`); the `/mutate` response is filtered the same way. **Defaults:** `seedDefaultViews` runs when the DO starts and
   gives a data table with no shared view (a show created before views existed) its shared
   default ("All cues" grouped by scene, "All notes" by status, "All content" by scene,
   scenes/people ungrouped), without logging a change or bumping the version. Since the last
@@ -651,8 +651,8 @@ views" below).
   column changes). The server rebuilds every config it stores from known keys only
   (`sanitizeViewConfig`: unknown keys are dropped; 400 for unknown fields, an operator the
   field's kind doesn't take (`OPS_BY_KIND`), a value of the wrong shape for its operator,
-  grouping by a non-select/link field, duplicate sort keys, or frozenCount above the column
-  count). `fields` lists order/width/hidden; unlisted columns follow in default order,
+  grouping by a non-select/link field, or duplicate sort keys; a `frozenCount` above the
+  column count is lowered to it, so deleting a custom field never leaves an unsavable view). `fields` lists order/width/hidden; unlisted columns follow in default order,
   shown, so new columns appear in old views. Order changes come from the Fields popover
   (drag / ↑↓) or from dragging a grid header (`onColumnMove` → `moveField` in
   `evaluate.ts`: next to the shown target, hidden fields keep their place, `frozenCount`
@@ -1445,7 +1445,8 @@ position is kept outside React.
   `requireMembership` then sets role `viewer` and `c.var.share` (a `ShareScope`) and a
   stand-in `c.var.user` (`share:<linkId>`). A member's own session wins over a share
   cookie; a signed-in non-member with one is a share viewer. `shareResourceGuard` 404s
-  files not on rows of the link's table and script text for non-calling-script links.
+  files not on rows of the link's table, files in custom attachment fields
+  (`attachmentInScope`; also kept out of the snapshot and ops), and script text for non-calling-script links.
 - **Scope** (`shareScope` in `src/shared/share.ts`, applied by `src/worker/share-filter.ts`
   in the ShowDO): the link's table plus the tables its grid labels links from (`RELATED`:
   cues → scenes, content, content_versions, persons; never notes unless the link is for
@@ -1506,7 +1507,9 @@ position is kept outside React.
   `email-change:user:<id>` (every confirmation email counts: 5/h, 20/day). Over a limit: 429 + `Retry-After` (seconds until the window has
   room) and a message that says nothing about the account. The IP is
   `CF-Connecting-IP` ("unknown" locally, so tests set it). Every function takes `now`, so
-  tests move time by passing it (or by aging rows).
+  tests move time by passing it (or by aging rows). IPv6 is keyed by its /64
+  (`rateLimitIp`). **Password checks use `takeAttempt`**: it counts the attempt first and
+  `release`s it on success, so a burst of parallel guesses can't outrun the limit.
 - **Sessions** slide: 30 days (`SESSION_TTL_MS`), and a session used more than a day after
   its last extension gets 30 fresh days and a re-sent cookie (`sessionOf` in
   `auth/middleware.ts`, `maybeExtendSession`). `POST /api/auth/logout-all` deletes every
@@ -1536,7 +1539,8 @@ position is kept outside React.
   with `kind` "reset" and `user_id`; plain invites have kind "signup", email changes
   "email"; none can be used as another kind), `GET/POST /api/password-resets/:token` (sets the password, signs
   out everywhere, signs in, clears the login lock). Page: `pages/ResetPasswordPage.tsx`;
-  the form is on the Shows page for admins.
+  the form is on the Shows page for admins. **A new password, reset or changed, ends the
+  account's other reset links and its pending email change** (`revokeAccountLinks`).
 - **Invites** (`routes/invites.ts`) carry a show (`show_id` + `role`) or a team (`team_id`
   + `team_role`), never both (400), or neither (an admin's plain sign-up). `POST
   /api/invites {email, showId?, role?, teamId?, teamRole?}` → `{id, email, path,
@@ -1701,8 +1705,9 @@ position is kept outside React.
   e2e build runs with it**: a new inline script, eval, or a third-party origin will show up
   as a failing test (`e2e/security.spec.ts` collects `securitypolicyviolation` events).
   pdf.js runs under it (its worker is a same-origin chunk).
-- **Logs**: log through `logError` / `redactTokens` (`security.ts`): share tokens in
-  `/s/<token>` and `/api/share/<token>` become `[token]`. Production has invocation logs
+- **Logs**: log through `logError` / `redactTokens` (`security.ts`): the token in share,
+  invite, reset and confirm-email links (page and API paths) becomes `[token]`; a new kind
+  of token link must be added there. Production has invocation logs
   off (they record URLs) and a 0.1 head sampling rate.
 - **wrangler commands** other than `wrangler deploy` take `--config wrangler.jsonc`: a build
   writes `.wrangler/deploy/config.json`, redirecting wrangler to `dist/`.
@@ -1774,7 +1779,7 @@ position is kept outside React.
   custom table deletes its rows (ref cascade), its fields, the link fields elsewhere that
   target it (the confirm names them), and its views (even the last shared one).
 - **Sensitive** text fields (`options.sensitive`, e.g. imported passwords): masked in the
-  grid (`Column.masked`: dots) and the row panel (a **Reveal** button, `MaskedField`),
+  grid and in print (`Column.masked`: dots; `printValue`) and the row panel (a **Reveal** button, `MaskedField`),
   logged in history as `"(hidden)"` (`HIDDEN_VALUE`; create/delete rows are redacted
   too). A value written while the field was sensitive **stays hidden** after the flag is
   removed: the engine checks the record/field's last logged write (`wasHidden`) and logs
@@ -1962,7 +1967,8 @@ position is kept outside React.
   null) instead of failing the batch. **The engine restores `created_at`/`created_by`**
   (and a Done note's `completed_*`) when a create reuses an id whose last `changes` entry
   is its delete (`deletedRow`: the server's own log, never client data), so a restored
-  note keeps its author and sorts where it was; `updated_*` and `order_key` are new.
+  note keeps its author and sorts where it was (for commenters and viewers only when the
+  deleted row was their own); `updated_*` and `order_key` are new.
   The grid gets `deleteUndoable` (no "can't be undone") and `rowNoun` ("Delete 3 cues",
   same words as the bar). `TableConfig.restoreOps` is gone; the note card's × keeps its
   own `noteRestoreOps`. Not restored: an attachment whose R2 file was purged (a day
