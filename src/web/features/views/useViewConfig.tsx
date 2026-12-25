@@ -346,13 +346,12 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
     if (!draftEntry || draftEntry.baseUpdatedAt !== null || !current || viewPending) return;
     setDraft(dKey, { ...draftEntry, baseUpdatedAt: current.updated_at }, true);
   }, [draftEntry, current, dKey, viewPending]);
-  // A draft that matches what's saved (after a save lands) is dropped. A shared view's only
-  // once the server has it: a save that fails rolls the view back, and the draft is all
-  // that's left of the changes.
-  const saving = viewPending && !isPersonal;
+  // A draft that matches what's saved (after a save lands) is dropped, but only once the
+  // server has it: a save that fails rolls the view back, and one cut off by leaving the
+  // page is gone; the draft is then all that's left of the changes.
   useEffect(() => {
-    if (draft && !saving && jsonEqual(draft, saved)) setDraft(dKey, undefined);
-  }, [draft, saved, dKey, saving]);
+    if (draft && !viewPending && jsonEqual(draft, saved)) setDraft(dKey, undefined);
+  }, [draft, saved, dKey, viewPending]);
   // Link filters saved with labels (before ids) resolve to ids here, once per config.
   const rowsForLookup = useRef(setup.rows);
   rowsForLookup.current = setup.rows;
@@ -458,12 +457,17 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
       saveTimers.current.delete(key);
       const entry = getDraft(key);
       if (!entry) return;
+      // Stored until the server has it: the page may go away with the request unsent or
+      // aborted (even a keepalive one), and the next load then sends it again (below).
+      setDraft(key, entry, true);
       const ops: Op[] = [{ op: "update", table: "views", id, fields: { config: entry.config } }];
       if (keepalive) {
         // The page is going away: a request that outlives it (the store can't wait).
         void api
           .mutate(showId, { clientId: store.clientId, ops }, { keepalive: true })
-          .catch(() => undefined);
+          .catch((e: unknown) => {
+            if (isNetworkError(e)) pending.current.set(key, id); // still here (a hidden tab)
+          });
         return;
       }
       store
@@ -471,10 +475,13 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
         .then(() => pending.current.delete(key))
         .catch((e: unknown) => {
           if (isNetworkError(e)) {
-            // Keep it (also across a reload) and try again when the socket is back.
-            setDraft(key, entry, true);
+            // The draft stays (also across a reload); try again when the socket is back.
             pending.current.set(key, id);
-          } else reportError(e, "save the view");
+            return;
+          }
+          // Refused: back to what's saved, unless it was changed again meanwhile.
+          if (getDraft(key) === entry) setDraft(key, undefined);
+          reportError(e, "save the view");
         });
     },
     [store, reportError, showId],
@@ -484,6 +491,24 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
     if (socketStatus !== "connected") return;
     for (const [key, id] of [...pending.current]) flush(id, key);
   }, [socketStatus, flush]);
+  // A stored draft of a personal view found on opening it: its save never got through (the
+  // page was left, or offline). Send it again, onto the view as it is now if that changed.
+  const checked = useRef(new Set<string>());
+  useEffect(() => {
+    if (!ready || !isPersonal || !current || viewPending || checked.current.has(dKey)) return;
+    checked.current.add(dKey);
+    const entry = getDraft(dKey);
+    if (!entry || saveTimers.current.has(dKey) || jsonEqual(entry.config, saved)) return;
+    if (isStale(entry, current)) {
+      setDraft(dKey, {
+        config: rebaseDraft(entry, saved),
+        base: saved,
+        baseUpdatedAt: current.updated_at,
+        savedAt: Date.now(),
+      });
+    }
+    flush(current.id, dKey);
+  }, [ready, isPersonal, current, viewPending, dKey, saved, flush]);
   // Leaving the tab, hiding or leaving the page with a pending personal save: send it.
   useEffect(() => {
     const flushNow = (keepalive: boolean) => {

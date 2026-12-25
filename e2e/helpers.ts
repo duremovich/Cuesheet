@@ -120,6 +120,7 @@ export async function snapshot(page: Page, showId: string) {
       cues: SnapshotCue[];
       scenes: { id: string; number: string | null; name: string | null }[];
       content: { id: string; name: string | null; scene_id: string | null }[];
+      views: { id: string; name: string | null; config: Record<string, unknown> }[];
     };
   };
 }

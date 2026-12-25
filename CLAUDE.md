@@ -702,9 +702,11 @@ views" below).
   filtered display.
 - **Saving.** Personal views save as you go (debounced 400 ms). The pending save is sent
   with `fetch(…, {keepalive: true})` (`api.mutate(…, {keepalive})`) on `pagehide` and
-  when the page is hidden, and through the store when you leave the tab; a save that
-  can't reach the server keeps its draft in localStorage and is retried when the socket
-  reconnects (the store's optimistic change is rolled back meanwhile; the draft is shown).
+  when the page is hidden, and through the store when you leave the tab. A browser may still
+  abort a request sent while leaving, so from the moment a save is sent its draft is in
+  localStorage until the server has it; a draft found when a view is opened is shown and
+  sent again (rebased if the view was saved elsewhere since), and one that couldn't reach
+  the server is also retried when the socket reconnects. A refused save drops the draft.
   A shared view changed by an editor is a draft (`drafts.ts`, localStorage
   `cuesheet.viewdraft.<user>.<show>.<view>`, with the base config and the view's
   `updated_at` it started from; drafts older than 7 days are dropped) until **Save view** /
