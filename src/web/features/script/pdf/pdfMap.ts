@@ -273,7 +273,9 @@ export function glyphToText(
   };
   const e = index.get(item);
   if (e) {
-    for (let c = ch; c >= 0 && c < e.block.length; c += dir) {
+    // Backwards from past the item's end (the whole line selected) starts at its last glyph.
+    const from = dir === 1 ? ch : Math.min(ch, e.block.length - 1);
+    for (let c = from; c >= 0 && c < e.block.length; c += dir) {
       const hit = at(item, c);
       if (hit) return hit;
     }
