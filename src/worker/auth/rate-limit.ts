@@ -36,11 +36,16 @@ const LONGEST = (windows: readonly Window[]) => Math.max(...windows.map((w) => w
  * Sign-in limits (R24): tight per email *and* IP (10 a minute, 50 an hour), so one attacker
  * can't lock someone out from elsewhere; looser per email alone (100 an hour, a spread-out
  * guessing attack) and per IP alone (50 an hour across emails).
+ *
+ * The per-email limit is one anybody can use up, so a browser known to the account
+ * (`device`, auth/device.ts) has one of its own instead: 10 a minute, 50 an hour.
  */
-export function loginLimits(email: string, ip: string): Limit[] {
+export function loginLimits(email: string, ip: string, device: string | null = null): Limit[] {
   return [
     `login:emailip:${email}|${ip}`,
-    { key: `login:email:${email}`, windows: [{ ms: 3_600_000, max: 100 }] },
+    device
+      ? `login:device:${email}|${device}`
+      : { key: `login:email:${email}`, windows: [{ ms: 3_600_000, max: 100 }] },
     { key: `login:ip:${ip}`, windows: [{ ms: 3_600_000, max: 50 }] },
   ];
 }

@@ -539,7 +539,7 @@ describe("the per-inviter limit", () => {
         )
       ).status,
     ).toBe(429);
-  });
+  }, 20_000); // dozens of requests: seconds, on a busy machine
 });
 
 describe("people and my access", () => {

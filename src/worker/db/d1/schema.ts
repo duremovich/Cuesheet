@@ -35,6 +35,25 @@ export const sessions = sqliteTable(
   (t) => [index("sessions_user_idx").on(t.userId)],
 );
 
+/**
+ * Browsers that have been signed in to an account (auth/device.ts): not held to the
+ * account's limit on failed sign-ins from everywhere.
+ */
+export const knownDevices = sqliteTable(
+  "known_devices",
+  {
+    /** SHA-256 (hex) of the browser's `cs_device` token; several accounts may share one. */
+    id: text("id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull().default(now),
+    /** A year after it was last seen (moved on at most daily). */
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.id, t.userId] }), index("known_devices_user_idx").on(t.userId)],
+);
+
 /** Who may invite into a team or show: `editors` (and up) or only the `owner` (+ team admins). */
 const INVITE_POLICIES = ["editors", "owner"] as const;
 /** Team roles (src/worker/access.ts maps them to show roles). */

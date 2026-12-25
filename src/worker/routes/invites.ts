@@ -49,6 +49,7 @@ import {
 } from "../access";
 import { randomToken, sha256Hex } from "../auth/bytes";
 import { serializeSessionCookie } from "../auth/cookie";
+import { rememberDevice } from "../auth/device";
 import { requireAuth, sessionOf } from "../auth/middleware";
 import { hashPassword } from "../auth/password";
 import { clientIp, inviteLimits, recordFailure, retryAfter, tooMany } from "../auth/rate-limit";
@@ -863,5 +864,6 @@ export const inviteRoutes = new Hono<AppEnv>()
 
     const token = await createSession(db, user.id);
     c.header("Set-Cookie", serializeSessionCookie(token, { secure: isHttps(c) }));
+    await rememberDevice(c, user.id, token);
     return c.json({ user: { ...user, isAdmin: false } } satisfies MeResponse, 201);
   });

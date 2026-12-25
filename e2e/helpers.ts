@@ -21,9 +21,13 @@ export function recordId(): string {
   return newId();
 }
 
-/** Unique per test run so tests can share one server without colliding. */
+/**
+ * Unique per test run so tests can share one server without colliding. No "x": fonts draw
+ * "2x5" as "2×5", which then reads differently in a printed PDF.
+ */
 export function uniqueName(prefix: string): string {
-  return `${prefix} ${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return `${prefix} ${id.replaceAll("x", "w")}`;
 }
 
 /** Signs in through the login form and waits for the show list. */

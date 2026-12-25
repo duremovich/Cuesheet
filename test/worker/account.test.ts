@@ -179,6 +179,163 @@ describe("rate limiting", () => {
   });
 });
 
+describe("known devices", () => {
+  /** The cs_device cookie a response sets, if any. */
+  const deviceOf = (res: Response) =>
+    res.headers
+      .getSetCookie()
+      .find((h) => h.startsWith("cs_device="))
+      ?.split(";")[0];
+  const loginFrom = (email: string, password: string, ip: string, cookie?: string) =>
+    api("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+      headers: { "CF-Connecting-IP": ip },
+      ...(cookie ? { cookie } : {}),
+    });
+  /** Someone runs the account's limit up from many addresses. */
+  const attack = async (email: string) => {
+    const now = Date.now();
+    for (let i = 0; i < 100; i++) {
+      await recordFailure(env.DB, loginLimits(email, `203.0.113.${i}`), now - i);
+    }
+  };
+  const devices = async (userId: string) =>
+    (
+      await env.DB.prepare("SELECT id, expires_at FROM known_devices WHERE user_id = ?1")
+        .bind(userId)
+        .all<{ id: string; expires_at: number }>()
+    ).results;
+
+  it("the owner still signs in from a known browser while the account is locked; strangers don't", async () => {
+    const user = await newUser(await loginAdmin(), "Known");
+    const first = await loginFrom(user.email, PASSWORD, "192.0.2.1");
+    const device = deviceOf(first) as string;
+    const header = first.headers.getSetCookie().find((h) => h.startsWith("cs_device="));
+    expect(header).toMatch(/Path=\/api; HttpOnly; SameSite=Lax; Max-Age=31536000/);
+    // Signing out doesn't make the browser a stranger.
+    const session = sessionCookie(first);
+    const out = await post("/api/auth/logout", {}, `${session}; ${device}`);
+    expect(deviceOf(out)).toBeUndefined();
+
+    await attack(user.email);
+    expect((await loginFrom(user.email, PASSWORD, "192.0.2.2")).status).toBe(429);
+    const made = `cs_device=${"x".repeat(43)}`;
+    expect((await loginFrom(user.email, PASSWORD, "192.0.2.2", made)).status).toBe(429);
+    expect((await loginFrom(user.email, "wrong-password!", "192.0.2.3", device)).status).toBe(401);
+    expect((await loginFrom(user.email, PASSWORD, "192.0.2.3", device)).status).toBe(200);
+  });
+
+  it("a device is known only to the accounts that signed in on it", async () => {
+    const admin = await loginAdmin();
+    const [a, b] = [await newUser(admin, "A"), await newUser(admin, "B")];
+    const device = deviceOf(await loginFrom(a.email, PASSWORD, "192.0.2.10")) as string;
+    await attack(b.email);
+    expect((await loginFrom(b.email, PASSWORD, "192.0.2.10", device)).status).toBe(429);
+    // Once B has signed in there, it's known to both, under the one cookie.
+    await env.DB.prepare("DELETE FROM rate_limit_events WHERE key = ?1")
+      .bind(`login:email:${b.email}`)
+      .run();
+    const shared = await loginFrom(b.email, PASSWORD, "192.0.2.10", device);
+    expect(deviceOf(shared)).toBe(device);
+    await attack(a.email);
+    await attack(b.email);
+    for (const u of [a, b]) {
+      expect((await loginFrom(u.email, PASSWORD, "192.0.2.11", device)).status).toBe(200);
+    }
+  });
+
+  it("a known device has a limit of its own, from any address, also for a burst", async () => {
+    const user = await newUser(await loginAdmin(), "Stolen");
+    const device = deviceOf(await loginFrom(user.email, PASSWORD, "192.0.2.20")) as string;
+    const tries = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        loginFrom(user.email, "wrong-password!", `192.0.2.${30 + i}`, device),
+      ),
+    );
+    expect(tries.filter((r) => r.status === 401).length).toBeLessThanOrEqual(10);
+    // (A burst refuses more than it must, and what's refused isn't counted: fill it up.)
+    for (let i = 0; i < 10; i++) {
+      await loginFrom(user.email, "wrong-password!", `192.0.2.${100 + i}`, device);
+    }
+    expect((await loginFrom(user.email, PASSWORD, "192.0.2.60", device)).status).toBe(429);
+    // Its failures don't count against the account elsewhere.
+    expect((await loginFrom(user.email, PASSWORD, "192.0.2.61")).status).toBe(200);
+  });
+
+  it("a browser already signed in becomes known on its next page load, once", async () => {
+    const user = await newUser(await loginAdmin(), "Earlier");
+    await env.DB.prepare("DELETE FROM known_devices WHERE user_id = ?1").bind(user.id).run();
+    // Several tabs opening at once agree on one device.
+    const loads = await Promise.all(
+      Array.from({ length: 4 }, () => api("/api/me", { cookie: user.cookie })),
+    );
+    expect(new Set(loads.map(deviceOf)).size).toBe(1);
+    expect(await devices(user.id)).toHaveLength(1);
+    const device = deviceOf(loads[0] as Response) as string;
+    // Seen today: nothing to write or send. A few days later its year starts again.
+    const both = `${user.cookie}; ${device}`;
+    expect(deviceOf(await api("/api/me", { cookie: both }))).toBeUndefined();
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const before = (await devices(user.id))[0]?.expires_at ?? 0;
+    await env.DB.prepare("UPDATE known_devices SET expires_at = ?1 WHERE user_id = ?2")
+      .bind(before - week, user.id)
+      .run();
+    expect(deviceOf(await api("/api/me", { cookie: both }))).toBe(device);
+    expect((await devices(user.id))[0]?.expires_at).toBeGreaterThanOrEqual(before);
+    expect(deviceOf(await api("/api/me"))).toBeUndefined();
+
+    // Unseen for a year: a stranger again.
+    await env.DB.prepare("UPDATE known_devices SET expires_at = 1 WHERE user_id = ?1")
+      .bind(user.id)
+      .run();
+    await attack(user.email);
+    expect((await loginFrom(user.email, PASSWORD, "192.0.2.70", device)).status).toBe(429);
+  });
+
+  it("sign out everywhere and a new password forget the other devices, a reset all of them", async () => {
+    const admin = await loginAdmin();
+    const user = await newUser(admin, "Forget");
+    const signIn = async (password = PASSWORD) => {
+      const res = await loginFrom(user.email, password, "192.0.2.80");
+      return { device: deviceOf(res) as string, session: sessionCookie(res) };
+    };
+    const known = async (device: string, password: string) =>
+      (await loginFrom(user.email, password, "192.0.2.81", device)).status === 200;
+
+    let [here, there] = [await signIn(), await signIn()];
+    await post("/api/auth/logout-all", {}, `${here.session}; ${here.device}`);
+    await attack(user.email);
+    expect(await known(here.device, PASSWORD)).toBe(true);
+    expect(await known(there.device, PASSWORD)).toBe(false);
+
+    await env.DB.prepare("DELETE FROM rate_limit_events").run();
+    [here, there] = [await signIn(), await signIn()];
+    const next = "a-new-long-password";
+    const changed = await post(
+      "/api/auth/password",
+      { currentPassword: PASSWORD, newPassword: next },
+      `${here.session}; ${here.device}`,
+    );
+    expect(changed.status).toBe(200);
+    await attack(user.email);
+    expect(await known(here.device, next)).toBe(true);
+    expect(await known(there.device, next)).toBe(false);
+
+    const link = (await (
+      await post("/api/admin/password-resets", { email: user.email }, admin)
+    ).json()) as CreateResetLinkResponse;
+    const last = "yet-another-password";
+    const reset = await post(`/api/password-resets/${link.path.split("/").at(-1)}`, {
+      password: last,
+    });
+    expect(reset.status).toBe(200);
+    await attack(user.email);
+    expect(await known(here.device, last)).toBe(false);
+    expect(await known(deviceOf(reset) as string, last)).toBe(true);
+  });
+});
+
 describe("sessions", () => {
   it("slide: a session used after a day gets 30 fresh days and a fresh cookie", async () => {
     const admin = await loginAdmin();
@@ -596,6 +753,7 @@ describe("health, export, backups, headers", () => {
     expect(json.format).toBe("cuesheet-d1-backup");
     expect(json.tables.users?.length).toBeGreaterThan(0);
     expect(json.tables.sessions).toBeUndefined();
+    expect(json.tables.known_devices).toBeUndefined();
     expect(json.tables.rate_limit_events).toBeUndefined();
   });
 

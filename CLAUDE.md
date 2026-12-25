@@ -1545,6 +1545,16 @@ position is kept outside React.
   tests move time by passing it (or by aging rows). IPv6 is keyed by its /64
   (`rateLimitIp`). **Password checks use `takeAttempt`**: it counts the attempt first and
   `release`s it on success, so a burst of parallel guesses can't outrun the limit.
+- **Known devices** (`auth/device.ts`, D1 `known_devices`, migration `0007`): a browser that
+  has been signed in to an account carries `cs_device` (HttpOnly, `Path=/api`, a year,
+  renewed at most daily; D1 has its SHA-256 per account; one cookie per browser, any number
+  of accounts). For that account's sign-in, `login:device:<email>|<id>` (10/min + 50/h)
+  replaces `login:email:<email>`, which anybody can run up; the email+IP and IP limits
+  still apply. Set by everything that creates a session, and by `GET /api/me` (each page
+  load) for browsers signed in earlier; the token is derived from the session's, so
+  parallel loads agree. Signing out keeps it; "Sign out everywhere" and a password change
+  forget the account's other devices, a reset all. A new way to sign in must call
+  `rememberDevice`. Not in backups; expired rows go with the weekly prune.
 - **Sessions** slide: 30 days (`SESSION_TTL_MS`), and a session used more than a day after
   its last extension gets 30 fresh days and a re-sent cookie (`sessionOf` in
   `auth/middleware.ts`, `maybeExtendSession`). `POST /api/auth/logout-all` deletes every
