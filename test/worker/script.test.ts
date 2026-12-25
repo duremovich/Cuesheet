@@ -654,8 +654,8 @@ describe("cascades", () => {
       "cues",
     ]);
     const after = fromSnapshot(await snapshot(showId, admin));
-    const exists = (t: TableName, id: string) => (after.tables[t] as Map<string, unknown>).has(id);
-    const undo = await mutate(showId, admin, deleteRestoreOps(before, ops, exists));
+    const live = (t: TableName, id: string) => (after.tables[t] as Map<string, object>).get(id);
+    const undo = await mutate(showId, admin, deleteRestoreOps(before, ops, live));
     expect(undo.status, await undo.clone().text()).toBe(200);
     const snap = await snapshot(showId, admin);
     const strip = (rows: unknown[]) =>

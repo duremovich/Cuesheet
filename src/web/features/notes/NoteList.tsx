@@ -117,6 +117,12 @@ export const NoteCard = memo(function NoteCard({
     (s) => attachmentsOf(s.tables.attachments, "notes", note.id).length > 0,
   );
   const [draft, setDraft] = useState<string | null>(null);
+  /** The body the draft started from: left as it was, there's nothing to save. */
+  const seed = useRef("");
+  const startEdit = () => {
+    seed.current = note.body ?? "";
+    setDraft(seed.current);
+  };
   const refocus = useContext(NoteFocusContext);
 
   // Deleted by someone else while you edit it: say so, and put focus somewhere useful.
@@ -153,6 +159,8 @@ export const NoteCard = memo(function NoteCard({
     if (draft === null) return;
     const body = draft.trim();
     setDraft(null);
+    // Not touched: someone else may have changed the body meanwhile, so don't write it.
+    if (body === seed.current.trim()) return;
     if (body && body !== (note.body ?? "")) void send({ body }, "save the note");
   };
 
@@ -195,7 +203,7 @@ export const NoteCard = memo(function NoteCard({
             className={styles.body}
             data-editable={canEdit || undefined}
             title={canEdit ? "Double-click to edit" : undefined}
-            onDoubleClick={canEdit ? () => setDraft(note.body ?? "") : undefined}
+            onDoubleClick={canEdit ? startEdit : undefined}
           >
             {note.body || <span className="muted">(empty note)</span>}
           </p>
@@ -207,7 +215,7 @@ export const NoteCard = memo(function NoteCard({
               className={styles.iconButton}
               aria-label="Edit note"
               title="Edit"
-              onClick={() => setDraft(note.body ?? "")}
+              onClick={startEdit}
             >
               ✎
             </button>

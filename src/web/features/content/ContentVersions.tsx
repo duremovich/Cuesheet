@@ -217,21 +217,33 @@ function InlineText({
   onCommit: (text: string) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  // The live draft, so Enter/Escape followed by the blur they cause commits at most once
+  // (and Escape not at all), whatever render the handlers closed over.
+  const live = useRef<string | null>(null);
+  /** What the draft started from: left as it was, there's nothing to save. */
+  const seed = useRef("");
+  const edit = (text: string | null) => {
+    live.current = text;
+    setDraft(text);
+  };
   const area = useRef<HTMLTextAreaElement>(null);
   useAutoGrow(area, { enabled: !!multiline });
   const finish = () => {
-    if (draft === null) return;
-    const t = draft.trim();
-    setDraft(null);
-    if (t !== value) onCommit(t);
+    if (live.current === null) return;
+    const t = live.current.trim();
+    edit(null);
+    if (t !== seed.current.trim() && t !== value) onCommit(t);
   };
   const common = {
     "aria-label": label,
     className,
     value: draft ?? value,
-    onFocus: () => setDraft(value),
+    onFocus: () => {
+      seed.current = value;
+      edit(value);
+    },
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-      setDraft(e.target.value),
+      edit(e.target.value),
     onBlur: finish,
     onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (e.nativeEvent.isComposing) return;
@@ -242,7 +254,7 @@ function InlineText({
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        setDraft(null);
+        edit(null);
         e.currentTarget.closest<HTMLElement>("[data-testid='row-panel']")?.focus();
       }
     },

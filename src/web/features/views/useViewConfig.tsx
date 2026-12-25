@@ -346,10 +346,13 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
     if (!draftEntry || draftEntry.baseUpdatedAt !== null || !current || viewPending) return;
     setDraft(dKey, { ...draftEntry, baseUpdatedAt: current.updated_at }, true);
   }, [draftEntry, current, dKey, viewPending]);
-  // A draft that matches what's saved (after a save lands) is dropped.
+  // A draft that matches what's saved (after a save lands) is dropped. A shared view's only
+  // once the server has it: a save that fails rolls the view back, and the draft is all
+  // that's left of the changes.
+  const saving = viewPending && !isPersonal;
   useEffect(() => {
-    if (draft && jsonEqual(draft, saved)) setDraft(dKey, undefined);
-  }, [draft, saved, dKey]);
+    if (draft && !saving && jsonEqual(draft, saved)) setDraft(dKey, undefined);
+  }, [draft, saved, dKey, saving]);
   // Link filters saved with labels (before ids) resolve to ids here, once per config.
   const rowsForLookup = useRef(setup.rows);
   rowsForLookup.current = setup.rows;
@@ -399,6 +402,33 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
     [store, reportError],
   );
 
+  /**
+   * Write a draft into its shared view. The draft stays until the server has it, so a save
+   * that fails loses nothing. Meanwhile it has no base stamp (our own save changes the
+   * view's); changes made while it was on its way become a draft of what was saved.
+   */
+  const saveDraft = useCallback(
+    (key: string, entry: Draft, ops: Op[]) => {
+      setDraft(key, { ...entry, baseUpdatedAt: null }, true);
+      store.mutate(ops).then(
+        () => {
+          const now = getDraft(key);
+          if (!now) return;
+          const left = jsonEqual(now.config, entry.config)
+            ? undefined
+            : { ...now, base: entry.config, baseUpdatedAt: null };
+          setDraft(key, left, true);
+        },
+        (e: unknown) => {
+          const now = getDraft(key);
+          if (now) setDraft(key, { ...now, baseUpdatedAt: entry.baseUpdatedAt }, true);
+          reportError(e, "save the view");
+        },
+      );
+    },
+    [store, reportError],
+  );
+
   const nextPosition = useCallback(() => {
     const { shared, mine } = latest.current;
     return Math.max(0, ...[...shared, ...mine].map((v) => v.position ?? 0)) + 1;
@@ -420,11 +450,12 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
   );
 
   // --- Personal views: debounced saves; offline → keep the draft and retry ---
-  const saveTimer = useRef<number | null>(null);
+  // Draft key → its waiting save (one per view: another view's change mustn't cancel it).
+  const saveTimers = useRef(new Map<string, { id: string; timer: number }>());
   const pending = useRef(new Map<string, string>()); // draft key → view id to retry
   const flush = useCallback(
     (id: string, key: string, keepalive = false) => {
-      saveTimer.current = null;
+      saveTimers.current.delete(key);
       const entry = getDraft(key);
       if (!entry) return;
       const ops: Op[] = [{ op: "update", table: "views", id, fields: { config: entry.config } }];
@@ -456,10 +487,10 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
   // Leaving the tab, hiding or leaving the page with a pending personal save: send it.
   useEffect(() => {
     const flushNow = (keepalive: boolean) => {
-      if (saveTimer.current === null) return;
-      window.clearTimeout(saveTimer.current);
-      const cur = latest.current;
-      if (cur.current) flush(cur.current.id, cur.dKey, keepalive);
+      for (const [key, { id, timer }] of [...saveTimers.current]) {
+        window.clearTimeout(timer);
+        flush(id, key, keepalive);
+      }
     };
     const onPageHide = () => flushNow(true);
     const onVisibility = () => {
@@ -477,8 +508,11 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
   const savePersonal = useCallback(
     (view: ViewRow, key: string, next: ViewConfig) => {
       setDraft(key, draftFor(key, next));
-      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
-      saveTimer.current = window.setTimeout(() => flush(view.id, key), SAVE_DELAY);
+      window.clearTimeout(saveTimers.current.get(key)?.timer);
+      saveTimers.current.set(key, {
+        id: view.id,
+        timer: window.setTimeout(() => flush(view.id, key), SAVE_DELAY),
+      });
     },
     [draftFor, flush],
   );
@@ -605,38 +639,31 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
           return;
         }
         if (cur.current) {
-          send(
-            [
-              {
-                op: "update",
-                table: "views",
-                id: cur.current.id,
-                fields: { config: entry.config },
-              },
-            ],
-            "save the view",
-          );
+          saveDraft(cur.dKey, entry, [
+            {
+              op: "update",
+              table: "views",
+              id: cur.current.id,
+              fields: { config: entry.config },
+            },
+          ]);
         } else {
           const id = newId();
-          send(
-            [
-              {
-                op: "create",
-                table: "views",
-                id,
-                fields: {
-                  table,
-                  name: defaultViewName(table),
-                  is_default: true,
-                  config: entry.config,
-                },
+          saveDraft(cur.dKey, entry, [
+            {
+              op: "create",
+              table: "views",
+              id,
+              fields: {
+                table,
+                name: defaultViewName(table),
+                is_default: true,
+                config: entry.config,
               },
-            ],
-            "save the view",
-          );
+            },
+          ]);
           select(id);
         }
-        setDraft(cur.dKey, undefined);
       },
       discard: () => setDraft(latest.current.dKey, undefined),
       rebase: () => {
@@ -678,8 +705,9 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
         const cur = latest.current;
         const id = newId();
         const { forkedFrom: _f, ...config } = cur.config;
-        send(
-          [
+        const entry = getDraft(cur.dKey);
+        store
+          .mutate([
             {
               op: "create",
               table: "views",
@@ -692,11 +720,14 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
                 config,
               },
             },
-          ],
-          "create the view",
-        );
-        // The unsaved changes went into the new view.
-        if (!(cur.current && cur.current.owner_user_id !== null)) setDraft(cur.dKey, undefined);
+          ])
+          .then(() => {
+            // The unsaved changes are in the new view now.
+            if (cur.current && cur.current.owner_user_id !== null) return;
+            if (entry && jsonEqual(getDraft(cur.dKey)?.config, entry.config))
+              setDraft(cur.dKey, undefined);
+          })
+          .catch((e: unknown) => reportError(e, "create the view"));
         select(id);
       },
       rename: (id, name) =>
@@ -712,7 +743,19 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
           "set the default view",
         ),
     }),
-    [update, select, send, table, userId, nextPosition, showId, toast, store],
+    [
+      update,
+      select,
+      send,
+      saveDraft,
+      reportError,
+      table,
+      userId,
+      nextPosition,
+      showId,
+      toast,
+      store,
+    ],
   );
 
   // --- Migrate the M1c localStorage prefs (once per show + table, silently) ---
@@ -877,6 +920,7 @@ export function useViewConfig<V>(setup: ViewSetup<V>): ViewState<V> {
   const hiddenToast = useCallback(
     (id: string) =>
       toast(HIDDEN_BY_FILTER, "info", {
+        replace: true,
         actions: [
           { label: "Keep shown", run: () => keepShown(id) },
           { label: "Clear filters", run: clearFilters },

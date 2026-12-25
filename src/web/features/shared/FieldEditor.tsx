@@ -196,12 +196,14 @@ function TextField<Row>({
   onCommit: (v: unknown) => void;
 }) {
   const [drafts, setDrafts] = useState<
-    ReadonlyMap<string, { draft: string; invalid: string | null }>
+    ReadonlyMap<string, { draft: string; seed: string; invalid: string | null }>
   >(() => new Map());
   const draft = drafts.get(recordId)?.draft ?? null;
   const invalid = drafts.get(recordId)?.invalid ?? null;
+  /** The text the draft started from: left as it was, there's nothing to save. */
+  const seed = drafts.get(recordId)?.seed ?? editorText(col, value);
   /** Sets (or with null, drops) this record's draft. */
-  const put = (next: { draft: string; invalid: string | null } | null) =>
+  const put = (next: { draft: string; seed: string; invalid: string | null } | null) =>
     setDrafts((m) => {
       const out = new Map(m);
       if (next) out.set(recordId, next);
@@ -226,9 +228,14 @@ function TextField<Row>({
       return;
     }
     if (draft === null) return;
+    if (draft === seed) {
+      // Not touched: someone else may have changed the value meanwhile, so don't write it.
+      put(null);
+      return;
+    }
     const v = valueFromText(col, draft);
     if (v === NOT_PARSED) {
-      put({ draft, invalid: parseError(col, draft) ?? `Not a valid ${col.title}` });
+      put({ draft, seed, invalid: parseError(col, draft) ?? `Not a valid ${col.title}` });
       return;
     }
     put(null);
@@ -243,10 +250,10 @@ function TextField<Row>({
     onFocus: () => {
       reverted.current = false;
       // A draft still here was refused on blur (an invalid number…): keep it to fix it.
-      if (draft === null) put({ draft: editorText(col, value), invalid: null });
+      if (draft === null) put({ draft: seed, seed, invalid: null });
     },
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-      put({ draft: e.target.value, invalid }),
+      put({ draft: e.target.value, seed, invalid }),
     onBlur: finish,
     onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return;

@@ -14,8 +14,10 @@
 //      another row restored in this batch), then the cleared fields on surviving rows.
 //   3. links: every unlinked join row at its old position (ascending, so chip order is kept).
 //
-// Built when Undo is clicked (`exists` reads the store then), so anything deleted by someone
-// else in the meantime is left out instead of failing the batch.
+// Built when Undo is clicked (`live` reads the store then), so anything deleted by someone
+// else in the meantime is left out instead of failing the batch, and what someone else
+// changed since on a surviving row stays: a cleared field is only put back while it's still
+// as the delete left it, and restored ids join a custom link's current list.
 import type { AnyResolvedOp, Op } from "../../../shared/ops";
 import {
   type AttachmentRow,
@@ -25,10 +27,11 @@ import {
   LINKS,
   type TableName,
 } from "../../../shared/tables";
-import type { ShowData } from "../../lib/show-state";
+import { jsonEqual, type ShowData } from "../../lib/show-state";
 import { attachmentRestoreOps } from "../attachments/selectors";
 
-type Exists = (table: TableName, id: string) => boolean;
+/** The row as the store has it now; undefined when it's gone. */
+type Live = (table: TableName, id: string) => object | undefined;
 type AnyFields = Record<string, unknown>;
 
 /** Stamps and server-kept fields an update must not (or needn't) write back. */
@@ -47,8 +50,9 @@ const keyOf = (table: string, id: string) => `${table}\u0000${id}`;
 export function deleteRestoreOps(
   before: ShowData,
   resolved: readonly AnyResolvedOp[],
-  exists: Exists,
+  live: Live,
 ): Op[] {
+  const exists = (table: TableName, id: string) => live(table, id) !== undefined;
   const rowOf = (table: TableName, id: string) =>
     (before.tables[table] as Map<string, unknown>).get(id) as AnyFields | undefined;
 
@@ -63,25 +67,28 @@ export function deleteRestoreOps(
     restoring.has(keyOf(table, id)) || exists(table, id);
 
   // Custom link fields per field table (`cues`, `custom:<id>`): their values are row ids.
-  const linkFields = new Map<string, { key: string; target: string }[]>();
+  const linkFields = new Map<string, { key: string; target: string; multiple: boolean }[]>();
   for (const f of before.tables.custom_fields.values()) {
     if (f.type !== "link") continue;
-    const target = (f.options as { target?: unknown } | null)?.target;
+    const options = f.options as { target?: unknown; multiple?: unknown } | null;
+    const target = options?.target;
     if (typeof target !== "string") continue;
     const list = linkFields.get(f.table) ?? [];
-    list.push({ key: f.key, target });
+    list.push({ key: f.key, target, multiple: options?.multiple !== false });
     linkFields.set(f.table, list);
   }
   const targetTable = (target: string): TableName =>
     target.startsWith("custom:") ? "custom_rows" : (target as TableName);
   /** A row's custom values with links to records that are gone (and staying gone) dropped. */
-  const liveCustom = (table: TableName, row: AnyFields): AnyFields => {
-    const custom = { ...((row.custom as AnyFields | undefined) ?? {}) };
-    const fieldTable =
+  const linkFieldsOf = (table: TableName, row: AnyFields) =>
+    linkFields.get(
       table === "custom_rows" && typeof row.table_id === "string"
         ? `custom:${row.table_id}`
-        : table;
-    for (const { key, target } of linkFields.get(fieldTable) ?? []) {
+        : table,
+    ) ?? [];
+  const liveCustom = (table: TableName, row: AnyFields): AnyFields => {
+    const custom = { ...((row.custom as AnyFields | undefined) ?? {}) };
+    for (const { key, target } of linkFieldsOf(table, row)) {
       const v = custom[key];
       if (!Array.isArray(v)) continue;
       const kept = v.filter((x) => typeof x === "string" && there(targetTable(target), x));
@@ -89,6 +96,29 @@ export function deleteRestoreOps(
       else delete custom[key];
     }
     return custom;
+  };
+  /**
+   * The custom link values (only those keys) that get restored ids back, each into the list
+   * as it is now: after the nearest old neighbour still in it, else first.
+   */
+  const relinkedCustom = (table: TableName, row: AnyFields, now: AnyFields): AnyFields => {
+    const out: AnyFields = {};
+    for (const { key, target, multiple } of linkFieldsOf(table, row)) {
+      const old = (row.custom as AnyFields | undefined)?.[key];
+      if (!Array.isArray(old)) continue;
+      const cur = (now.custom as AnyFields | undefined)?.[key];
+      const list: unknown[] = Array.isArray(cur) ? [...cur] : [];
+      const had = list.length;
+      old.forEach((x, i) => {
+        if (typeof x !== "string" || !restoring.has(keyOf(targetTable(target), x))) return;
+        if (list.includes(x) || (!multiple && list.length > 0)) return;
+        let at = 0;
+        for (let j = i - 1; j >= 0 && at === 0; j--) at = list.indexOf(old[j]) + 1;
+        list.splice(at, 0, x);
+      });
+      if (list.length > had) out[key] = list;
+    }
+    return out;
   };
 
   // --- 1. Creates ---
@@ -182,20 +212,27 @@ export function deleteRestoreOps(
 
   // --- 2. Updates: deferred refs/custom, then what the cascade cleared on surviving rows ---
   const updates: Op[] = [...later];
+  const relinked = new Set<string>();
   for (const op of resolved) {
     if (op.op !== "update") continue;
-    if (restoring.has(keyOf(op.table, op.id)) || !exists(op.table, op.id)) continue;
+    const now = live(op.table, op.id) as AnyFields | undefined;
+    if (restoring.has(keyOf(op.table, op.id)) || !now) continue;
     const row = rowOf(op.table, op.id);
     if (!row) continue;
     const fields: AnyFields = {};
     for (const k of Object.keys(op.fields)) {
       if (NOT_RESTORED.has(k)) continue;
       if (k === "custom") {
-        fields.custom = liveCustom(op.table, row);
+        // Once per row: it covers every id restored in this batch.
+        if (relinked.has(keyOf(op.table, op.id))) continue;
+        relinked.add(keyOf(op.table, op.id));
+        const custom = relinkedCustom(op.table, row, now);
+        if (Object.keys(custom).length) fields.custom = custom;
         continue;
       }
       const spec = (FIELDS[op.table] as Record<string, FieldSpec>)[k];
       if (!spec || spec.auto) continue;
+      if (!jsonEqual(now[k], op.fields[k])) continue; // changed by someone since
       const v = row[k];
       if (spec.type === "ref" && typeof v === "string" && spec.ref && !there(spec.ref, v)) continue;
       fields[k] = v;

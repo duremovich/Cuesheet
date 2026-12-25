@@ -76,4 +76,18 @@ describe("FieldEditor text drafts", () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toBe('Not a number: "12 apples"');
     expect(onA).not.toHaveBeenCalled();
   });
+
+  it("a field only focused doesn't write its old text over someone else's change", () => {
+    const onCommit = vi.fn();
+    const ui = (body: string) => (
+      <FieldEditor col={BODY} row={{ ...ROW, body }} canEdit onCommit={onCommit} />
+    );
+    const r = render(ui("old"));
+    const el = field("Body") as HTMLTextAreaElement;
+    act(() => el.focus());
+    r.rerender(ui("theirs"));
+    act(() => el.blur());
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(el.value).toBe("theirs");
+  });
 });

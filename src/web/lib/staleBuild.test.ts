@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  installStaleBuildRecovery,
   isChunkLoadError,
   RELOAD_GUARD_MS,
   RELOAD_KEY,
   StaleBuild,
   type StaleBuildEnv,
+  staleBuild,
   type UnsavedWork,
 } from "./staleBuild";
 
@@ -150,5 +152,48 @@ describe("StaleBuild", () => {
     sb.trackUnsavedWork(work(false));
     expect(sb.recover()).toBe("reloading");
     expect(reloads()).toBe(1);
+  });
+});
+
+describe("beforeunload", () => {
+  const leave = (sb: StaleBuild) => {
+    const e = new Event("beforeunload", { cancelable: true });
+    sb.onBeforeUnload(e);
+    return e.defaultPrevented;
+  };
+
+  it("asks before leaving only while there's unsaved work", () => {
+    const { sb } = setup();
+    const w = work(true);
+    sb.trackUnsavedWork(w);
+    expect(leave(sb)).toBe(true);
+    w.set(false);
+    expect(leave(sb)).toBe(false);
+  });
+
+  it("never asks for a reload the app makes itself", () => {
+    const auto = setup();
+    const w = work(true);
+    auto.sb.trackUnsavedWork(w);
+    auto.sb.recover();
+    w.set(false); // reloads now
+    expect(auto.reloads()).toBe(1);
+    w.set(true);
+    expect(leave(auto.sb)).toBe(false);
+
+    const byUser = setup();
+    byUser.sb.trackUnsavedWork(work(true));
+    byUser.sb.reloadByUser();
+    expect(leave(byUser.sb)).toBe(false);
+  });
+
+  it("is wired to the page", () => {
+    const page = new EventTarget();
+    installStaleBuildRecovery(page as Window);
+    const untrack = staleBuild.trackUnsavedWork(work(true));
+    const e = new Event("beforeunload", { cancelable: true });
+    page.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    untrack();
   });
 });

@@ -214,7 +214,8 @@ export class ShowStoreImpl implements ShowStore {
     const local = resolveLocal(this.visible, ops, { userId: this.userId, now: this.now() });
     const p: Pending = { ops, local };
     this.pending.push(p);
-    this.recompute();
+    // `visible` already has every earlier batch applied: only this one goes on top.
+    this.publish(applyResolved(this.visible, local));
     const send = this.sendChain.then(() => this.send(p));
     this.sendChain = send.catch(() => undefined);
     return send;
@@ -239,9 +240,17 @@ export class ShowStoreImpl implements ShowStore {
     this.recompute();
   };
 
+  /**
+   * The show was left: stop following the server. Batches already queued, and any made while
+   * the page unmounts (a pending view save), are still sent, so nothing you did is lost.
+   */
   dispose(): void {
     this.disposed = true;
-    this.listeners.clear();
+  }
+
+  /** Resolves once every batch has been answered (or has failed). */
+  async settled(): Promise<void> {
+    while (this.hasUnsent()) await this.sendChain;
   }
 
   /** Feed a WebSocket message in. */
@@ -283,7 +292,6 @@ export class ShowStoreImpl implements ShowStore {
   // ---- internals ----
 
   private async send(p: Pending): Promise<AnyResolvedOp[]> {
-    if (this.disposed) return [];
     this.inflight = p;
     let res: MutateResponse;
     try {
@@ -296,6 +304,12 @@ export class ShowStoreImpl implements ShowStore {
     }
     this.inflight = null;
     if (!this.pending.includes(p)) return res.ops; // our echo already retired it
+    if (this.disposed) {
+      // Nobody is looking any more: committed is all that matters.
+      this.drop(p);
+      this.recompute();
+      return res.ops;
+    }
     const v = this.confirmed.version;
     if (res.version === res.prevVersion || v >= res.version) {
       this.drop(p);
@@ -355,6 +369,10 @@ export class ShowStoreImpl implements ShowStore {
   private recompute(): void {
     let data = this.confirmed;
     for (const p of this.pending) data = applyResolved(data, p.acked?.ops ?? p.local);
+    this.publish(data);
+  }
+
+  private publish(data: ShowData): void {
     this.visible = {
       ...data,
       status: this.loadStatus,
@@ -400,12 +418,17 @@ export function ShowStoreProvider({
     storeRef.current = s;
     setStore(s);
     void s.load();
-    // A stale-build reload (lib/staleBuild.ts) waits for unsent edits.
+    // A stale-build reload (lib/staleBuild.ts) waits for unsent edits, and closing the page
+    // asks first.
     const untrack = staleBuild.trackUnsavedWork({ busy: s.hasUnsent, subscribe: s.subscribe });
     return () => {
-      untrack();
       s.dispose();
       storeRef.current = null;
+      // Tracked until what's queued is sent. A microtask later: the children's own cleanups
+      // (which may still save something) run after this one.
+      void Promise.resolve()
+        .then(() => s.settled())
+        .then(untrack);
     };
   }, [showId, userId]);
   const onMessage = useCallback((msg: ServerMessage) => {

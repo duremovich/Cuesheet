@@ -137,6 +137,57 @@ describe("ShowStore", () => {
     expect(store.tables.cues.get("c2")?.created_by).toBe("server");
   });
 
+  it("still sends what's queued, and what's made while leaving, after dispose", async () => {
+    const { server, store, releaseNext } = setup();
+    await store.load();
+    const first = store.mutate([cue("c1", "1")]);
+    const second = store.mutateResolved([cue("c2", "2")]);
+    store.dispose();
+    const third = store.mutate([cue("c3", "3")]); // a view saving itself as it unmounts
+    let settled = false;
+    void store.settled().then(() => {
+      settled = true;
+    });
+    await releaseNext();
+    await first;
+    expect(store.hasUnsent()).toBe(true);
+    await releaseNext();
+    expect((await second).map((o) => o.op)).toEqual(["create"]);
+    expect(settled).toBe(false);
+    await releaseNext();
+    await third;
+    expect([...server.data.tables.cues.keys()]).toEqual(["c1", "c2", "c3"]);
+    await vi.waitFor(() => expect(settled).toBe(true));
+  });
+
+  it("rejects a queued batch that fails after dispose", async () => {
+    const { store, calls, releaseNext } = setup();
+    await store.load();
+    const first = store.mutate([cue("c1", "1")]);
+    const second = store.mutate([cue("c2", "2")]);
+    store.dispose();
+    await releaseNext();
+    await first;
+    await vi.waitFor(() => expect(calls.length).toBe(1));
+    calls[0]?.d.reject(new Error("offline"));
+    await expect(second).rejects.toThrow("offline");
+    expect(store.hasUnsent()).toBe(false);
+  });
+
+  it("a new batch goes on top of the pending ones without applying those again", async () => {
+    const { store, releaseNext } = setup();
+    await store.load();
+    const a = store.mutate([cue("c1", "1")]);
+    const row = store.tables.cues.get("c1");
+    const b = store.mutate([cue("c2", "2", { after: "c1" })]);
+    expect(store.tables.cues.get("c1")).toBe(row); // not rebuilt from the first batch's ops
+    expect(numbers(store)).toEqual(["1", "2"]);
+    await releaseNext();
+    await releaseNext();
+    await Promise.all([a, b]);
+    expect(numbers(store)).toEqual(["1", "2"]);
+  });
+
   it("says whether batches are still unsent or unanswered (hasUnsent), notifying on change", async () => {
     const { server, store, calls, releaseNext } = setup();
     server.apply({ clientId: "x", ops: [cue("c1", "1")] });
