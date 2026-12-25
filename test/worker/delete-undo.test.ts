@@ -223,6 +223,42 @@ describe("undo of a delete restores the show exactly", () => {
     await roundTrip(stub, [del("custom_rows", id.r1), del("custom_rows", id.r2)]);
   });
 
+  it("a cue whose long custom texts, written one by one, exceed 100 KB together", async () => {
+    const stub = await freshShow();
+    const c = newId();
+    const longtext = (key: string): AnyOp => ({
+      op: "create",
+      table: "custom_fields",
+      id: newId(),
+      fields: { table: "cues", key, label: key, type: "longtext", options: {} },
+    });
+    const write = (custom: Record<string, string>): Op => ({
+      op: "update",
+      table: "cues",
+      id: c,
+      fields: { custom },
+    });
+    ok(
+      await stub.mutate(ctx(), [
+        longtext("a"),
+        longtext("b"),
+        create("cues", c),
+        write({ a: "x".repeat(60_000) }),
+        write({ b: "y".repeat(60_000) }),
+      ]),
+    );
+    await roundTrip(stub, [del("cues", c)]);
+    // One value and the row are still limited.
+    expect(await stub.mutate(ctx(), [write({ a: "x".repeat(100_001) })])).toMatchObject({
+      ok: false,
+      status: 400,
+    });
+    expect(await stub.mutate(ctx(), [write({ free: "x".repeat(600_000) })])).toMatchObject({
+      ok: false,
+      status: 400,
+    });
+  });
+
   it("leaves out what someone else deleted meanwhile instead of failing", async () => {
     const stub = await freshShow();
     const id = await seed(stub);

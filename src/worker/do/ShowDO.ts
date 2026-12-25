@@ -129,6 +129,22 @@ export type MutateResult =
   | ({ ok: true } & MutateResponse)
   | { ok: false; status: 400 | 403; error: string; opIndex?: number };
 
+/** Whose personal view an op is on, if it is on one. */
+const viewOwnerOf = (op: AnyResolvedOp, viewOwners: ReadonlyMap<string, string>) =>
+  "table" in op && op.table === "views" ? viewOwners.get(op.id) : undefined;
+
+/** A batch's ops as `userId` may see them: without the ones on others' personal views. */
+function opsFor(
+  userId: string | undefined,
+  ops: AnyResolvedOp[],
+  viewOwners: ReadonlyMap<string, string>,
+): AnyResolvedOp[] {
+  return ops.filter((op) => {
+    const owner = viewOwnerOf(op, viewOwners);
+    return owner === undefined || owner === userId;
+  });
+}
+
 /** An upload reserved by POST /attachments/upload-url, waiting for its PUT. */
 export interface PendingUpload {
   userId: string;
@@ -245,7 +261,9 @@ export class ShowDO extends DurableObject<Env> {
     }
     if (result.version !== result.prevVersion) this.broadcastBatch(result, ctx, batch.viewOwners);
     if (batch.filesDeleted > 0) await this.schedulePurge(Date.now() + R2_DELETE_DELAY_MS);
-    return { ok: true, ...result };
+    // The caller gets what their socket gets: never someone else's personal views (a deleted
+    // custom field rewrites those too).
+    return { ok: true, ...result, ops: opsFor(ctx.userId, result.ops, batch.viewOwners) };
   }
 
   // ---- deferred R2 deletes (Undo can restore a deleted file for a day) ----
@@ -513,8 +531,7 @@ export class ShowDO extends DurableObject<Env> {
     ctx: MutationContext,
     viewOwners: ReadonlyMap<string, string>,
   ): void {
-    const ownerOf = (op: AnyResolvedOp) =>
-      "table" in op && op.table === "views" ? viewOwners.get(op.id) : undefined;
+    const ownerOf = (op: AnyResolvedOp) => viewOwnerOf(op, viewOwners);
     const encode = (ops: AnyResolvedOp[]): string | null => {
       const msg: ServerMessage = {
         type: "ops",
@@ -527,12 +544,7 @@ export class ShowDO extends DurableObject<Env> {
       return new TextEncoder().encode(text).byteLength <= MAX_BROADCAST_BYTES ? text : null;
     };
     const textFor = (userId: string | undefined): string | null =>
-      encode(
-        result.ops.filter((op) => {
-          const owner = ownerOf(op);
-          return owner === undefined || owner === userId;
-        }),
-      );
+      encode(opsFor(userId, result.ops, viewOwners));
     const versionText = JSON.stringify({
       type: "version",
       version: result.version,

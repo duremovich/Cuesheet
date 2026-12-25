@@ -621,13 +621,17 @@ export class Batch {
     for (const o of others) this.write("views", o.id as string, o, { is_default: false });
   }
 
+  /**
+   * Shape and keys only. Sizes are checked per value (`checkCustomValue`), for free-form keys
+   * (`checkFreeFormRow`) and per row (`checkRowSize`): a cap on one op's values together would
+   * refuse the undo of a delete, which sends a row's values at once.
+   */
   private validateCustom(value: unknown): Record<string, unknown> {
     if (!isPlainObject(value)) this.fail("custom must be an object");
     for (const k of Object.keys(value)) {
       if (!k || k.length > 64) this.fail("custom field keys must be 1–64 characters");
       if (RESERVED_KEYS.has(k)) this.fail(`custom field key "${k}" is not allowed`);
     }
-    if (byteLength(value) > MAX_TEXT) this.fail("custom is too large");
     return value;
   }
 
@@ -756,8 +760,12 @@ export class Batch {
     row.updated_by = this.ctx.userId;
     // Undo of a delete recreates the row under its old id: it keeps its original author and
     // creation time (from this show's own history, never from the client), so a restored
-    // note still says who wrote it and sorts where it was.
-    const was = table === "attachments" ? null : this.deletedRow(table, id);
+    // note still says who wrote it and sorts where it was. Below editor only for your own
+    // rows: the fields are the client's, so reusing the id of someone else's deleted note
+    // would put your words under their name.
+    const old = table === "attachments" ? null : this.deletedRow(table, id);
+    const { role, userId } = this.ctx;
+    const was = role === "owner" || role === "editor" || old?.created_by === userId ? old : null;
     if (was) {
       if (typeof was.created_at === "number") row.created_at = was.created_at;
       if (typeof was.created_by === "string") row.created_by = was.created_by;
@@ -1392,17 +1400,22 @@ export class Batch {
     return { ...v, custom };
   }
 
-  /** Whether the last logged write of a record's custom value was hidden (sensitive then). */
+  /**
+   * Whether the last logged write of a record's custom value was hidden (sensitive then): an
+   * update of the value, or the whole row (`*`) when it was created with it or deleted.
+   */
   private wasHidden(table: TableName, recordId: string, field: string): boolean {
     const last = this.sql
-      .exec<{ new: string | null }>(
-        'SELECT new FROM changes WHERE "table" = ? AND record_id = ? AND field = ? ORDER BY version DESC LIMIT 1',
+      .exec<{ field: string; old: string | null; new: string | null }>(
+        `SELECT field, old, new FROM changes WHERE "table" = ? AND record_id = ? AND field IN (?, '*') ORDER BY version DESC LIMIT 1`,
         table,
         recordId,
         field,
       )
       .toArray()[0];
-    return last?.new === JSON.stringify(HIDDEN_VALUE);
+    if (last?.field !== "*") return last?.new === JSON.stringify(HIDDEN_VALUE);
+    const row = parseJson<{ custom?: Record<string, unknown> }>(last.new ?? last.old, {});
+    return row.custom?.[field.slice("custom.".length)] === HIDDEN_VALUE;
   }
 
   /**
@@ -1549,7 +1562,11 @@ export class Batch {
         config,
         viewFieldsFor(fieldTable, this.fieldsOf(fieldTable), (t) => this.fieldsOf(t)),
       );
-      if ("error" in r || sameValue(r.config, config)) continue;
+      if ("error" in r) {
+        console.warn(`view ${String(v.id)} on ${fieldTable} left as it was: ${r.error}`);
+        continue;
+      }
+      if (sameValue(r.config, config)) continue;
       this.noteViewOwner("views", v.id as string, v);
       this.write("views", v.id as string, v, { config: r.config });
     }
