@@ -4,8 +4,9 @@
 //   config it started from (`base`) and that view's `updated_at`: when the view changed
 //   since, the draft is in conflict ("This view changed since your draft") and can be
 //   rebased (`rebaseDraft`) or discarded, never silently saved over the newer view.
-// - A personal view's draft bridges the debounce before it's written, and stays in
-//   localStorage while a save couldn't reach the server (offline), to be retried.
+// - A personal view's draft bridges the debounce before it's written. From the moment its
+//   save is sent it's in localStorage until the server has it, so leaving the page or being
+//   offline loses nothing: it's retried, by the next page load if need be.
 // - Tabs of one browser share one stored draft per view: a draft another tab writes or
 //   clears (the `storage` event) replaces this tab's at once, so two tabs on the same view
 //   show the same unsaved changes, build on each other's and never overwrite each other's

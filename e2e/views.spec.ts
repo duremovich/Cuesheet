@@ -173,6 +173,38 @@ test("a personal view with a filter and a color rule; hidden columns survive a r
   await expect(grid(page).getByRole("columnheader", { name: "SM call" })).toBeVisible();
 });
 
+test("a personal view changed just before a reload keeps the change, though its save is cut off", async ({
+  browser,
+}) => {
+  const { page, showId } = await exampleShow(browser);
+  await duplicateView(page, "Cued");
+  await expect
+    .poll(async () => (await snapshot(page, showId)).tables.views.some((v) => v.name === "Cued"))
+    .toBe(true);
+  let cutOff = 0;
+  await page.route(
+    "**/api/shows/*/mutate",
+    (route) => {
+      cutOff++;
+      return route.abort();
+    },
+    { times: 1 },
+  );
+  await addStatusFilter(page, "Cued");
+  await page.reload();
+  await expect.poll(() => shownNumbers(page)).toEqual(CUED);
+  expect(cutOff).toBe(1);
+  // And it reaches the server.
+  await expect
+    .poll(async () => {
+      const v = (await snapshot(page, showId)).tables.views.find((x) => x.name === "Cued");
+      return (v?.config.filters as unknown[] | undefined)?.length;
+    })
+    .toBe(1);
+  // The browser may log the request this test cut off; nothing else.
+  errors = errors.filter((e) => !/net::ERR_FAILED .*\/mutate\)/.test(e));
+});
+
 test("an inserted row under a filter stays until you leave it, then a toast offers to undo", async ({
   browser,
 }) => {

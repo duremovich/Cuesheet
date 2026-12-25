@@ -3,6 +3,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newId } from "../../../shared/ids";
 import type { Column } from "../../components/grid/types";
+import { ApiError } from "../../lib/api";
 import { cleanup, wait } from "../../test/dom";
 import { fakeShow } from "../../test/show";
 import { resetDraftCache } from "./drafts";
@@ -159,5 +160,55 @@ describe("personal views", () => {
     r.unmount();
     await wait(5);
     expect(saved(a)).toBe("tall");
+  });
+
+  const stored = () => Object.keys(localStorage).some((k) => k.startsWith("cuesheet.viewdraft."));
+  /** The page goes away with the save cut off, and is loaded again. */
+  const reloadCutOff = async (a: string, meanwhile?: () => void) => {
+    const r = await show.open(<Tab />, `/?view=${a}`);
+    height("tall");
+    show.fail = new TypeError("Failed to fetch");
+    act(() => void window.dispatchEvent(new Event("pagehide")));
+    await wait(5);
+    expect(saved(a)).toBeUndefined();
+    r.unmount();
+    await wait(5);
+    resetDraftCache(); // a new page: only localStorage is left
+    show.fail = null;
+    meanwhile?.();
+    await show.open(<Tab />, `/?view=${a}`);
+    await wait(5);
+  };
+
+  it("a save cut off by leaving the page is sent again by the next load", async () => {
+    const a = newId();
+    view(a, { name: "A", owner_user_id: "u" });
+    await reloadCutOff(a);
+    expect(saved(a)).toBe("tall");
+    expect(stored()).toBe(false);
+  });
+
+  it("sent again, it keeps what was saved from elsewhere meanwhile", async () => {
+    const a = newId();
+    view(a, { name: "A", owner_user_id: "u" });
+    await reloadCutOff(a, () =>
+      show.apply([{ op: "update", table: "views", id: a, fields: { config: { frozenCount: 1 } } }]),
+    );
+    expect(show.data.tables.views.get(a)?.config).toMatchObject({
+      rowHeight: "tall",
+      frozenCount: 1,
+    });
+  });
+
+  it("a refused save goes back to what's saved and isn't sent again", async () => {
+    const a = newId();
+    view(a, { name: "A", owner_user_id: "u" });
+    await show.open(<Tab />, `/?view=${a}`);
+    show.fail = new ApiError(400, "no");
+    height("tall");
+    await wait(500);
+    expect(show.reportError).toHaveBeenCalledTimes(1);
+    expect(stored()).toBe(false);
+    expect(show.sent).toHaveLength(1);
   });
 });
