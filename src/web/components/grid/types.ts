@@ -149,6 +149,13 @@ export interface InsertPosition {
   groupId?: string;
 }
 
+/** One cell's new value, as `onEdit` receives it. */
+export interface CellEdit {
+  rowId: string;
+  key: string;
+  value: unknown;
+}
+
 /** Where a dragged column header was dropped: directly before or after a shown column. */
 export type ColumnMoveTarget = { before: string } | { after: string };
 
@@ -221,6 +228,17 @@ export interface DataGridProps<Row> {
   /** Column shown (and edited) as a section row's label; defaults to the first text column. */
   sectionLabelKey?: string;
   onEdit: (rowId: string, key: string, value: unknown) => void | Promise<void>;
+  /**
+   * Several cell changes made at once (a paste, a cleared range, a duplicated row's cells),
+   * and every undo / redo step (`replay`): save them as one batch; a returned promise's
+   * rejection reaches `onError`. Omit: `onEdit` per cell.
+   */
+  onEdits?: (edits: CellEdit[], ctx: { replay?: "undo" | "redo" }) => unknown;
+  /**
+   * A row of the table that isn't in `rows` / `groups` now (the view's filter hides it), so
+   * undo still reaches an edit that filtered its own row out.
+   */
+  findRow?: (rowId: string) => Row | undefined;
   /** Returns the new row's id; the grid focuses its first editable cell once it appears. */
   onInsert?: (opts: InsertPosition) => string | Promise<string>;
   onMove?: (rowId: string, opts: InsertPosition) => void;
@@ -231,7 +249,7 @@ export interface DataGridProps<Row> {
   sort?: SortSpec[];
   /**
    * Columns that `sort` keys resolve against when some aren't shown (a view sorting by a
-   * hidden field). Default: `columns`.
+   * hidden field). Undo and Duplicate use them for hidden fields too. Default: `columns`.
    */
   sortColumns?: Column<Row>[];
   colorRules?: ColorRule<Row>[];
