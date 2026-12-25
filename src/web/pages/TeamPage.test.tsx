@@ -184,7 +184,7 @@ describe("team page", () => {
     };
     const withShows = await mount("owner", { shows: [show] });
     expect(button(withShows.container, "Delete team")).toBeUndefined();
-    expect(withShows.container.textContent).toContain("move its shows out");
+    expect(withShows.container.textContent).toContain("move its shows out first.");
     withShows.unmount();
 
     const del = vi.spyOn(api, "deleteTeam").mockResolvedValue({ ok: true });

@@ -33,7 +33,11 @@ export function ShowSettingsButton({
       if (!panel.current?.contains(t) && !button.current?.contains(t)) setOpen(false);
     };
     document.addEventListener("pointerdown", onDown);
-    panel.current?.querySelector<HTMLElement>("button, input, select")?.focus();
+    // A viewer's first control is disabled (it can't take focus, so Escape went unheard).
+    const first = panel.current?.querySelector<HTMLElement>(
+      ":is(button, input, select):not(:disabled)",
+    );
+    (first ?? panel.current)?.focus();
     return () => document.removeEventListener("pointerdown", onDown);
   }, [open]);
 
@@ -46,7 +50,10 @@ export function ShowSettingsButton({
         aria-haspopup="dialog"
         aria-label="Show settings"
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          if (!open) onMembersChanged(); // others may have changed them since
+          setOpen(!open);
+        }}
       >
         <span aria-hidden="true">⚙</span>{" "}
         <span className={styles.navButtonText}>Show settings</span>
@@ -55,6 +62,7 @@ export function ShowSettingsButton({
         <div
           ref={panel}
           role="dialog"
+          tabIndex={-1}
           aria-label="Show settings"
           className={styles.settings}
           onKeyDown={(e) => {
