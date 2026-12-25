@@ -89,6 +89,23 @@ async function openCues(page: Page, showId: string) {
 const reloaded = (page: Page) =>
   page.evaluate(() => !(window as unknown as { __oldDocument?: boolean }).__oldDocument);
 
+/**
+ * The chunk is gone for the page that's open (however often the browser asks: newer
+ * Chromium asks twice) and there again once the page has been reloaded.
+ */
+async function chunkGoneUntilReload(page: Page) {
+  let failed = false;
+  let back = false;
+  page.on("request", (r) => {
+    if (failed && r.isNavigationRequest()) back = true;
+  });
+  await page.route(CHUNK, (r) => {
+    if (back) return r.continue();
+    failed = true;
+    return r.fulfill({ status: 404, body: "Not found" });
+  });
+}
+
 test("a missing build file is a 404, app routes still get the app", async ({ page }) => {
   const missing = await page.request.get("/assets/does-not-exist.js");
   expect(missing.status()).toBe(404);
@@ -102,7 +119,7 @@ test("a missing build file is a 404, app routes still get the app", async ({ pag
 test("a lazy chunk gone after a deploy: the page reloads once and works", async ({ browser }) => {
   test.setTimeout(90_000);
   const { page, showId } = await pdfShow(browser);
-  await page.route(CHUNK, (r) => r.fulfill({ status: 404, body: "Not found" }), { times: 1 });
+  await chunkGoneUntilReload(page);
   await openCues(page, showId);
   await page.getByRole("link", { name: "Script", exact: true }).click();
   await expect(page.getByTestId("pdf-view")).toBeVisible();
@@ -115,7 +132,7 @@ test("a lazy chunk gone after a deploy: the page reloads once and works", async 
 test("the reload waits for an unsent edit, which is saved", async ({ browser }) => {
   test.setTimeout(90_000);
   const { page, showId, cueId } = await pdfShow(browser);
-  await page.route(CHUNK, (r) => r.fulfill({ status: 404, body: "Not found" }), { times: 1 });
+  await chunkGoneUntilReload(page);
   // Hold the edit's request until the test lets it go.
   let release = () => {};
   const held = new Promise<void>((r) => {
