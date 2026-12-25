@@ -25,7 +25,7 @@ function mutate(showId: string, cookie: string, ops: Op[]) {
 async function upload(
   showId: string,
   cookie: string,
-  target: { table: string; recordId: string },
+  target: { table: string; recordId: string; field?: string },
   name: string,
 ) {
   const bytes = new TextEncoder().encode(`hello ${name}`);
@@ -690,6 +690,49 @@ describe("share links", () => {
     expect((await viewer.next(isType("ops"))).ops).toEqual([
       expect.objectContaining({ op: "delete", table: "attachments", id: contentFile }),
     ]);
+    viewer.ws.close();
+  });
+
+  it("files in custom attachment fields never reach share viewers", async () => {
+    const { admin, showId, ids, contentFile } = await setup();
+    const fieldId = newId();
+    const made = await mutate(showId, admin, [
+      {
+        op: "create",
+        table: "custom_fields",
+        id: fieldId,
+        fields: {
+          table: "content",
+          key: "contracts",
+          label: "Contracts",
+          type: "attachment",
+          options: {},
+        },
+      },
+    ]);
+    expect(made.status, await made.clone().text()).toBe(200);
+    const target = { table: "content", recordId: ids.content, field: "contracts" };
+    const secret = await upload(showId, admin, target, "contract.txt");
+    const { path } = await createLink(showId, admin, { kind: "view", table: "content" });
+    const { cookie } = await openLink(path);
+    const snap = (await (
+      await api(`/api/shows/${showId}/snapshot`, { cookie })
+    ).json()) as SnapshotResponse;
+    expect(snap.tables.attachments.map((a) => a.id)).toEqual([contentFile]);
+    const get = (id: string) => api(`/api/shows/${showId}/attachments/${id}`, { cookie });
+    expect((await get(contentFile)).status).toBe(200);
+    expect((await get(secret)).status).toBe(404);
+    expect((await api(`/api/shows/${showId}/attachments/${secret}/thumb`, { cookie })).status).toBe(
+      404,
+    );
+    // Live ops too: a new one, and deleting it.
+    const res = await api(`/api/shows/${showId}/ws`, { cookie, headers: WS_HEADERS });
+    const viewer = collect(res.webSocket as WebSocket);
+    await viewer.next(isType("hello"));
+    const second = await upload(showId, admin, target, "second.txt");
+    expect((await viewer.next(isType("ops"))).ops).toEqual([]);
+    await mutate(showId, admin, [{ op: "delete", table: "attachments", id: second }]);
+    expect((await viewer.next(isType("ops"))).ops).toEqual([]);
     viewer.ws.close();
   });
 

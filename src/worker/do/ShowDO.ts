@@ -166,6 +166,7 @@ export type AttachmentInfo = Pick<
   | "id"
   | "table"
   | "record_id"
+  | "field"
   | "filename"
   | "content_type"
   | "size"
@@ -380,6 +381,7 @@ export class ShowDO extends DurableObject<Env> {
       id: r.id,
       table: r.table,
       record_id: r.record_id,
+      field: r.field,
       filename: r.filename,
       content_type: r.content_type,
       size: r.size,
@@ -559,17 +561,19 @@ export class ShowDO extends DurableObject<Env> {
     }
     const sql = this.ctx.storage.sql;
     // Live rows, else a row this batch deleted (kept in pending_r2_deletes with its row).
-    const attachmentTable = (id: string): string | undefined => {
+    const attachmentOwner = (id: string): { table?: unknown; field?: unknown } | undefined => {
       const live = sql
-        .exec<{ t: string }>('SELECT "table" AS t FROM attachments WHERE id = ?', id)
-        .toArray()[0]?.t;
+        .exec<{ table: string; field: string }>(
+          'SELECT "table", field FROM attachments WHERE id = ?',
+          id,
+        )
+        .toArray()[0];
       if (live) return live;
       const gone = sql
         .exec<{ row: string }>("SELECT row FROM pending_r2_deletes WHERE attachment_id = ?", id)
         .toArray()[0]?.row;
       try {
-        const t = gone ? (JSON.parse(gone) as { table?: unknown }).table : undefined;
-        return typeof t === "string" ? t : undefined;
+        return gone ? (JSON.parse(gone) as { table?: unknown; field?: unknown }) : undefined;
       } catch {
         return undefined;
       }
@@ -587,7 +591,7 @@ export class ShowDO extends DurableObject<Env> {
           const ops = filterOps(
             result.ops.filter((op) => ownerOf(op) === undefined),
             scope,
-            { attachmentTable },
+            { attachmentOwner },
           );
           text = (ops === "refetch" ? null : encode(ops)) ?? versionText;
         } else {

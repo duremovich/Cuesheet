@@ -9,10 +9,29 @@
 // Notes presets see only their session's / person's notes. Pure; used by the ShowDO.
 import type { AnyResolvedOp, Joins, SnapshotResponse } from "../shared/ops";
 import type { ShareScope } from "../shared/share";
-import { LINKS, type LinkSpec, linkSpec, type TableName } from "../shared/tables";
+import {
+  isAttachmentField,
+  LINKS,
+  type LinkSpec,
+  linkSpec,
+  type TableName,
+} from "../shared/tables";
 
 const inScope = (scope: ShareScope, table: string) =>
   (scope.tables as readonly string[]).includes(table);
+
+/**
+ * Files a share link shows: those on its table's built-in file fields. Files in a custom
+ * attachment field are custom field values, which never go out.
+ */
+export function attachmentInScope(scope: ShareScope, table: unknown, field: unknown): boolean {
+  return (
+    typeof table === "string" &&
+    typeof field === "string" &&
+    (scope.attachmentTables as readonly string[]).includes(table) &&
+    isAttachmentField(table, field)
+  );
+}
 
 function joinVisible(scope: ShareScope, spec: LinkSpec): boolean {
   return inScope(scope, spec.from) && inScope(scope, spec.to);
@@ -91,9 +110,7 @@ export function filterSnapshot(snap: SnapshotResponse, scope: ShareScope): Snaps
     if (!inScope(scope, name)) kept = [];
     else if (name === "views") kept = rows.filter((v) => v.id === scope.viewId);
     else if (name === "attachments") {
-      kept = rows.filter((a) =>
-        (scope.attachmentTables as readonly string[]).includes(a.table as string),
-      );
+      kept = rows.filter((a) => attachmentInScope(scope, a.table, a.field));
     } else if (name === "notes") kept = rows.filter((n) => noteIds.has(n.id as string));
     else kept = rows;
     tables[name] = kept.map((r) => scrubRow(name, r, scope));
@@ -123,10 +140,10 @@ export function filterSnapshot(snap: SnapshotResponse, scope: ShareScope): Snaps
 
 export interface FilterLookups {
   /**
-   * An attachment's record table: live rows, and rows deleted in this batch (kept in
+   * An attachment's record table and field: live rows, and rows deleted in this batch (kept in
    * `pending_r2_deletes`); undefined when unknown.
    */
-  attachmentTable(id: string): string | undefined;
+  attachmentOwner(id: string): { table?: unknown; field?: unknown } | undefined;
 }
 
 /**
@@ -160,13 +177,9 @@ export function filterOps(
     if (!inScope(scope, table)) continue;
     if (table === "views" && op.id !== scope.viewId) continue;
     if (table === "attachments") {
-      const t =
-        op.op === "create"
-          ? (op.fields as { table?: unknown }).table
-          : lookups.attachmentTable(op.id);
-      if (typeof t !== "string" || !(scope.attachmentTables as readonly string[]).includes(t)) {
-        continue;
-      }
+      const owner: { table?: unknown; field?: unknown } | undefined =
+        op.op === "create" ? op.fields : lookups.attachmentOwner(op.id);
+      if (!attachmentInScope(scope, owner?.table, owner?.field)) continue;
     }
     if (op.op === "create") out.push({ ...op, fields: scrubRow(table, op.fields, scope) });
     else if (op.op === "update" || op.op === "move") {

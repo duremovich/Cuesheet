@@ -7,6 +7,7 @@ import type { UserDTO } from "../../shared/api";
 import { parseShareOptions, type ShareKind, type ShareScope, shareScope } from "../../shared/share";
 import type { schema } from "../db/d1/client";
 import type { ShowEnv } from "../routes/shows";
+import { attachmentInScope } from "../share-filter";
 import type { AppEnv } from "../types";
 import { sha256Hex } from "./bytes";
 import { parseCookies } from "./cookie";
@@ -108,7 +109,7 @@ export const requireAuthOrShare = createMiddleware<AppEnv>(async (c, next) => {
 
 /**
  * On attachment and script-text routes: a share principal may only read files of rows of
- * its link's table (404 otherwise, like a missing file), and script text only through a
+ * its link's table, in its built-in file fields (404 otherwise, like a missing file), and script text only through a
  * calling-script link.
  */
 export const shareResourceGuard = createMiddleware<ShowEnv>(async (c, next) => {
@@ -117,7 +118,7 @@ export const shareResourceGuard = createMiddleware<ShowEnv>(async (c, next) => {
   const aid = c.req.param("aid");
   if (aid) {
     const file = await c.env.SHOW.get(c.env.SHOW.idFromName(c.var.show.id)).attachment(aid);
-    if (!file || !(scope.attachmentTables as readonly string[]).includes(file.table)) {
+    if (!file || !attachmentInScope(scope, file.table, file.field)) {
       return c.json({ error: "Not found" }, 404);
     }
   } else if (!scope.tables.includes("script_versions")) {

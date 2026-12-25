@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { render } from "../../test/dom";
 import { scriptPrintUrl, scriptUrl } from "../script/links";
 import { useLightTheme } from "./PrintShell";
-import { printViewUrl, rowColors } from "./PrintTable";
+import { printValue, printViewUrl, rowColors } from "./PrintTable";
 
 function Light() {
   useLightTheme();
@@ -28,6 +28,13 @@ describe("print layouts", () => {
     const s = rowColors(rules, 3);
     expect(s.row).toBe("green");
     expect(s.cells.get("a")).toBe("pink");
+  });
+
+  it("sensitive fields print as dots, like the grid", () => {
+    const col = { key: "pw", title: "Password", type: "text" as const, getValue: (s: string) => s };
+    expect(printValue(col, "hunter2")).toBe("hunter2");
+    expect(printValue({ ...col, masked: true }, "hunter2")).toBe("••••••");
+    expect(printValue({ ...col, masked: true }, "")).toBe("");
   });
 
   it("URLs", () => {
